@@ -17,7 +17,7 @@ grammars and transformers. It can be found at https://github.com/Trilarion/lark-
 
 ### Getting started
 
-Requires Python 3.9+, Lark 1.x (the `lark` package on PyPI, not the old `lark-parser` package) and PySide6, see
+Requires Python 3.11+, Lark 1.x (the `lark` package on PyPI, not the old `lark-parser` package) and PySide6, see
 `pyproject.toml`. Install the dependencies with `pip install -e .` in the project folder and start the
 tester with `python lark_tester.py`. The installed Lark version is shown in the window title.
 

@@ -2,10 +2,18 @@
 Common classes/methods not directly related to the project.
 """
 
+from __future__ import annotations
+
+import os
+from typing import Any, TypeAlias
+
 from PySide6 import QtWidgets, QtCore, QtGui
 
+#: anything QtGui.QColor can be constructed from (as used here)
+ColorLike: TypeAlias = 'QtGui.QColor | QtCore.Qt.GlobalColor | str'
 
-def read_text(file):
+
+def read_text(file: str | os.PathLike[str]) -> str:
     """
     Reads a whole text file (UTF-8 encoded).
     """
@@ -14,7 +22,7 @@ def read_text(file):
     return text
 
 
-def write_text(file, text):
+def write_text(file: str | os.PathLike[str], text: str) -> None:
     """
     Writes a whole text file (UTF-8 encoded).
     """
@@ -27,7 +35,7 @@ class LineNumberArea(QtWidgets.QWidget):
     Translated from https://doc.qt.io/qt-5/qtwidgets-widgets-codeeditor-example.html
     """
 
-    def __init__(self, editor):
+    def __init__(self, editor: CodeEditor) -> None:
         super().__init__(editor)
         self.editor = editor
 
@@ -43,7 +51,7 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
     Translated from https://doc.qt.io/qt-5/qtwidgets-widgets-codeeditor-example.html
     """
 
-    def __init__(self, show_line_numbers, *args, **kwargs):
+    def __init__(self, show_line_numbers: bool, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
 
         self.show_line_numbers = show_line_numbers
@@ -55,7 +63,7 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
 
         self.updateLineNumberAreaWidth(0)
 
-    def updateLineNumberAreaWidth(self, newBlockCount):
+    def updateLineNumberAreaWidth(self, newBlockCount: int) -> None:
         self.setViewportMargins(self.lineNumberAreaWidth(), 0, 0, 0)
 
     def resizeEvent(self, e: QtGui.QResizeEvent) -> None:
@@ -64,7 +72,7 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
         cr = self.contentsRect()
         self.line_number_area.setGeometry(QtCore.QRect(cr.left(), cr.top(), self.lineNumberAreaWidth(), cr.height()))
 
-    def updateLineNumberArea(self, rect, dy):
+    def updateLineNumberArea(self, rect: QtCore.QRect, dy: int) -> None:
         if dy != 0:
             self.line_number_area.scroll(0, dy)
         else:
@@ -73,20 +81,20 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
         if rect.contains(self.viewport().rect()):
             self.updateLineNumberAreaWidth(0)
 
-    def lineNumberAreaWidth(self):
+    def lineNumberAreaWidth(self) -> int:
         if not self.show_line_numbers:
             return 0
 
         digits = 1
         maximum = max(1, self.blockCount())
         while maximum >= 10:
-            maximum /= 10
+            maximum //= 10
             digits += 1
 
         space = 3 + self.fontMetrics().horizontalAdvance('9') * digits
         return space
 
-    def lineNumberAreaPaintEvent(self, event):
+    def lineNumberAreaPaintEvent(self, event: QtGui.QPaintEvent) -> None:
         painter = QtGui.QPainter(self.line_number_area)
         painter.fillRect(event.rect(), QtCore.Qt.GlobalColor.lightGray)
 
@@ -105,7 +113,7 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
             bottom = top + round(self.blockBoundingRect(block).height())
             blockNumber += 1
 
-    def setTextNoScroll(self, text):
+    def setTextNoScroll(self, text: str) -> None:
         """
         Addition: Tries to keep the vertical scroll bar position when setting a new text.
         """
@@ -115,7 +123,8 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
         self.verticalScrollBar().setSliderPosition(vertical_scroll_position)
 
 
-def createTextCharFormat(foreground_color=None, background_color=None, style=None):
+def createTextCharFormat(foreground_color: ColorLike | None = None, background_color: ColorLike | None = None,
+                         style: str | None = None) -> QtGui.QTextCharFormat:
     """
     Return a QTextCharFormat with the given attributes.
     """
@@ -141,7 +150,7 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
     Code inspired by https://wiki.python.org/moin/PyQt/Python%20syntax%20highlighting.
     """
 
-    styles = {
+    styles: dict[str, QtGui.QTextCharFormat] = {
         'keyword': createTextCharFormat('mediumblue', style='bold'),
         'operator': createTextCharFormat('black'),
         'brace': createTextCharFormat('black'),
@@ -154,7 +163,7 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
     }
 
     # Python keywords
-    keywords = [
+    keywords: list[str] = [
         'and', 'assert', 'break', 'class', 'continue', 'def',
         'del', 'elif', 'else', 'except', 'exec', 'finally',
         'for', 'from', 'global', 'if', 'import', 'in',
@@ -164,7 +173,7 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
     ]
 
     # Python operators
-    operators = [
+    operators: list[str] = [
          '=',
          '==', '!=', '<', '<=', '>', '>=',  # Comparison
          r'\+', '-', r'\*', '/', '//', '%', r'\*\*',  # Arithmetic
@@ -172,9 +181,9 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
          r'\^', r'\|', '&', '~', '>>', '<<']  # Bitwise
 
     # Python braces
-    braces = [r'\{', r'\}', r'\(', r'\)', r'\[', r'\]']
+    braces: list[str] = [r'\{', r'\}', r'\(', r'\)', r'\[', r'\]']
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         """
         Defines the Basic rules as well as color scheme
         """
@@ -182,10 +191,10 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
 
         # Multi-line strings (expression, flag, style)
         # FIXME: The triple-quotes in these two lines will mess up the syntax highlighting from this point onward
-        self.tri_single = (QtCore.QRegularExpression("'''"), 1, PythonHighlighter.styles['string2'])
-        self.tri_double = (QtCore.QRegularExpression('"""'), 2, PythonHighlighter.styles['string2'])
+        self.tri_single: tuple[QtCore.QRegularExpression, int, QtGui.QTextCharFormat] = (QtCore.QRegularExpression("'''"), 1, PythonHighlighter.styles['string2'])
+        self.tri_double: tuple[QtCore.QRegularExpression, int, QtGui.QTextCharFormat] = (QtCore.QRegularExpression('"""'), 2, PythonHighlighter.styles['string2'])
 
-        rules = []
+        rules: list[tuple[str, int, QtGui.QTextCharFormat]] = []
 
         # keyword, operator, and brace rules
         rules += [(r'\b%s\b' % w, 0, PythonHighlighter.styles['keyword']) for w in PythonHighlighter.keywords]
@@ -217,7 +226,8 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
         ]
 
         # Build a QRegularExpression for each pattern
-        self.rules = [(QtCore.QRegularExpression(pattern), index, fmt) for (pattern, index, fmt) in rules]
+        self.rules: list[tuple[QtCore.QRegularExpression, int, QtGui.QTextCharFormat]] = [
+            (QtCore.QRegularExpression(pattern), index, fmt) for (pattern, index, fmt) in rules]
 
     def highlightBlock(self, text: str) -> None:
         """
@@ -238,7 +248,8 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
         if not in_multiline:
             in_multiline = self.match_multiline(text, *self.tri_double)
 
-    def match_multiline(self, text, delimiter, in_state, style):
+    def match_multiline(self, text: str, delimiter: QtCore.QRegularExpression, in_state: int,
+                        style: QtGui.QTextCharFormat) -> bool:
         """
         Do highlighting of multi-line strings. ``delimiter`` should be a
         ``QRegularExpression`` for triple-single-quotes or triple-double-quotes, and
