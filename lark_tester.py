@@ -1,5 +1,5 @@
 """
-  Lark grammar tester with a convenient GUI based on PyQt5.
+  Lark (version 1.x) grammar tester with a convenient GUI based on PySide6 (Qt 6).
   For more information, see README.md.
 """
 
@@ -8,13 +8,16 @@ import os
 import traceback
 from functools import partial
 import json
+import lark
 from lark import Lark, Transformer, Discard, v_args  # Transformer, Discard, v_args might be used in the Transformer
-from PyQt5 import QtWidgets, QtCore, QtGui
+from PySide6 import QtWidgets, QtCore, QtGui
 import common
 
 # constants
 lark_parsers = ('earley', 'lalr', 'cyk')
 lark_parser_names = ('Earley', 'LALR(1)', 'CYK')
+lark_ambiguities = ('resolve', 'explicit')  # only used by the Earley parser
+lark_ambiguity_names = ('Resolve (choose one derivation)', 'Explicit (show all derivations as _ambig nodes)')
 minimal_window_size = (1200, 800)
 number_tabs = 4
 automatic_save_preferences = ['Ask for every open file', 'Always save', 'Never save']
@@ -28,6 +31,9 @@ default_settings = {
     'options.edit.automatic_save_preference': 0,
     'options.lark.parser': 0,
     'options.lark.starting_rule': 'start',
+    'options.lark.ambiguity': 0,
+    'options.lark.maybe_placeholders': True,
+    'options.lark.propagate_positions': False,
     'window.size.width': minimal_window_size[0],
     'window.size.height': minimal_window_size[1],
     'window.splitter.columns.size': None,
@@ -103,7 +109,7 @@ class TextEdit(common.CodeEditor):
         """
         Replace tab inputs with spaces, if desired (for 'grammar' and 'transformer' mode only)
         """
-        if self.mode in ('grammar', 'transformer') and settings['options.edit.tabs.replace'] and e.key() == QtCore.Qt.Key_Tab:
+        if self.mode in ('grammar', 'transformer') and settings['options.edit.tabs.replace'] and e.key() == QtCore.Qt.Key.Key_Tab:
             self.insertPlainText(' ' * settings['options.edit.tabs.replacement_spaces'])
         else:
             super().keyPressEvent(e)
@@ -197,8 +203,8 @@ class TabWidget(QtWidgets.QTabWidget):
         """
         Directly select tabs with Ctrl+Digit
         """
-        if e.modifiers() == QtCore.Qt.ControlModifier and QtCore.Qt.Key_1 <= e.key() < QtCore.Qt.Key_1 + min(10, self.count()):
-            self.setCurrentIndex(e.key() - QtCore.Qt.Key_1)
+        if e.modifiers() == QtCore.Qt.KeyboardModifier.ControlModifier and QtCore.Qt.Key.Key_1 <= e.key() < QtCore.Qt.Key.Key_1 + min(10, self.count()):
+            self.setCurrentIndex(e.key() - QtCore.Qt.Key.Key_1)
         else:
             super().keyPressEvent(e)
 
@@ -214,8 +220,8 @@ class SettingsWindow(QtWidgets.QWidget):
         """
         super().__init__(parent)
         self.setWindowTitle('Settings')
-        self.setWindowModality(QtCore.Qt.WindowModal)
-        self.setWindowFlags(QtCore.Qt.Window)
+        self.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
+        self.setWindowFlags(QtCore.Qt.WindowType.Window)
         self.setMinimumWidth(600)
 
         # Lark group box
@@ -225,11 +231,27 @@ class SettingsWindow(QtWidgets.QWidget):
         self.lark_parser_combobox.addItems(lark_parser_names)
         self.lark_parser_combobox.setCurrentIndex(settings['options.lark.parser'])
 
+        self.lark_ambiguity_combobox = QtWidgets.QComboBox(self)
+        self.lark_ambiguity_combobox.addItems(lark_ambiguity_names)
+        self.lark_ambiguity_combobox.setCurrentIndex(settings['options.lark.ambiguity'])
+        self.lark_ambiguity_combobox.setToolTip('Only used by the Earley parser.')
+
         self.lark_start_rule_edit = QtWidgets.QLineEdit(settings['options.lark.starting_rule'])
+
+        self.lark_maybe_placeholders = QtWidgets.QCheckBox()
+        self.lark_maybe_placeholders.setChecked(settings['options.lark.maybe_placeholders'])
+        self.lark_maybe_placeholders.setToolTip('If checked, an unmatched optional [...] yields None (Lark 1.x default).')
+
+        self.lark_propagate_positions = QtWidgets.QCheckBox()
+        self.lark_propagate_positions.setChecked(settings['options.lark.propagate_positions'])
+        self.lark_propagate_positions.setToolTip('If checked, tree nodes get line/column information (tree.meta).')
 
         l = QtWidgets.QFormLayout(lark_groupbox)
         l.addRow('Parser', self.lark_parser_combobox)
-        l.addRow('Starting rule', QtWidgets.QLineEdit('start'))
+        l.addRow('Ambiguity (Earley)', self.lark_ambiguity_combobox)
+        l.addRow('Starting rule', self.lark_start_rule_edit)
+        l.addRow('Maybe placeholders', self.lark_maybe_placeholders)
+        l.addRow('Propagate positions', self.lark_propagate_positions)
 
         # edits group box
         edits_groupbox = QtWidgets.QGroupBox('Edit')
@@ -270,6 +292,9 @@ class SettingsWindow(QtWidgets.QWidget):
         starting_rule = self.lark_start_rule_edit.text()
         if starting_rule:
             settings['options.lark.starting_rule'] = starting_rule
+        settings['options.lark.ambiguity'] = self.lark_ambiguity_combobox.currentIndex()
+        settings['options.lark.maybe_placeholders'] = self.lark_maybe_placeholders.isChecked()
+        settings['options.lark.propagate_positions'] = self.lark_propagate_positions.isChecked()
         settings['options.edit.tabs.replace'] = self.edit_replace_tabs.isChecked()
         settings['options.edit.tabs.replacement_spaces'] = self.edit_number_spaces.value()
         settings['options.edit.wrap_lines'] = self.edit_wrap_lines.isChecked()
@@ -289,7 +314,7 @@ class LarkHighlighter(QtGui.QSyntaxHighlighter):
         'string': common.createTextCharFormat('darkcyan', style='bold')
     }
 
-    statements = ('%ignore', '%import', '%declare')
+    statements = ('%ignore', '%import', '%declare', '%override', '%extend')
 
     operators = ('|', '?', '*', '+', '~')
 
@@ -305,8 +330,8 @@ class LarkHighlighter(QtGui.QSyntaxHighlighter):
         rules += [(r'{}\b'.format(s), 'statement') for s in LarkHighlighter.statements]
 
         rules += [
-            # from '#' until a newline
-            (r'\/\/[^\n]*', 'comment'),
+            # from '//' until a newline
+            (r'//[^\n]*', 'comment'),
 
             # Double-quoted string, possibly containing escape sequences
             (r'"[^"\\]*(\\.[^"\\]*)*"', 'string'),
@@ -370,10 +395,10 @@ class SearchWidget(QtWidgets.QWidget):
         layout.addStretch()
 
         # format for highlighting all search results
-        self.fmt_all = common.createTextCharFormat(background_color=QtCore.Qt.yellow)
+        self.fmt_all = common.createTextCharFormat(background_color=QtCore.Qt.GlobalColor.yellow)
 
         # format for highlighting the next search result
-        self.fmt_current = common.createTextCharFormat(QtCore.Qt.white, QtCore.Qt.blue)
+        self.fmt_current = common.createTextCharFormat(QtCore.Qt.GlobalColor.white, QtCore.Qt.GlobalColor.blue)
 
     def start_search(self, target):
         """
@@ -430,7 +455,7 @@ class SearchWidget(QtWidgets.QWidget):
             if mode == 'forward':
                 cursor = document.find(search_text, cursor)
             else:
-                cursor = document.find(search_text, cursor, QtGui.QTextDocument.FindBackward)
+                cursor = document.find(search_text, cursor, QtGui.QTextDocument.FindFlag.FindBackward)
 
             if cursor.position() != -1:
 
@@ -475,7 +500,7 @@ class SearchWidget(QtWidgets.QWidget):
             cursor = document.find(search_text, cursor)
             next_search_possible = cursor.position() != -1
             cursor = self.target.textCursor()
-            cursor = document.find(search_text, cursor, QtGui.QTextDocument.FindBackward)
+            cursor = document.find(search_text, cursor, QtGui.QTextDocument.FindFlag.FindBackward)
             previous_search_possible = cursor.position() != -1
 
         # enable/disable buttons
@@ -495,7 +520,7 @@ class SearchWidget(QtWidgets.QWidget):
         """
         Whenever the escape key is pressed, we want to hide the search widget and abandon the search.
         """
-        if e.key() == QtCore.Qt.Key_Escape:
+        if e.key() == QtCore.Qt.Key.Key_Escape:
             self.reset_and_hide()
         else:
             super().keyPressEvent(e)
@@ -507,7 +532,7 @@ class MainWindow(QtWidgets.QWidget):
     """
 
     #: signal, update button has been pressed
-    update = QtCore.pyqtSignal()
+    update = QtCore.Signal()
 
     def __init__(self, *args, **kwargs):
         """
@@ -518,10 +543,10 @@ class MainWindow(QtWidgets.QWidget):
         # window size
         self.setMinimumSize(minimal_window_size[0], minimal_window_size[1])
         self.resize(settings['window.size.width'], settings['window.size.height'])
-        self.setWindowTitle('Lark Tester')
+        self.setWindowTitle('Lark Tester (Lark {})'.format(lark.__version__))
 
         # use a fixed size font
-        font = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont)
+        font = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
         font_metrics = QtGui.QFontMetrics(font)
         tabstopwidth = 4 * font_metrics.horizontalAdvance(' ')
 
@@ -538,9 +563,9 @@ class MainWindow(QtWidgets.QWidget):
             tooltip_changer = partial(self.grammar_tabs.setTabToolTip, i)
             edit = TextEdit('grammar', tooltip_changer)
             edit.setFont(font)
-            edit.setTabStopWidth(tabstopwidth)
+            edit.setTabStopDistance(tabstopwidth)
             if not wrap_lines:
-                edit.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+                edit.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
             self.grammar_tabs.addTab(edit, '{}'.format(i+1))
             self.grammars.append(edit)
             self.grammar_highlighters.append(LarkHighlighter(edit.document()))
@@ -561,9 +586,9 @@ class MainWindow(QtWidgets.QWidget):
             tooltip_changer = partial(self.transformer_tabs.setTabToolTip, i)
             edit = TextEdit('transformer', tooltip_changer)
             edit.setFont(font)
-            edit.setTabStopWidth(tabstopwidth)
+            edit.setTabStopDistance(tabstopwidth)
             if not wrap_lines:
-                edit.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+                edit.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
             self.transformer_tabs.addTab(edit, '{}'.format(i+1))
             self.transformers.append(edit)
             self.transformer_highlighters.append(common.PythonHighlighter(edit.document()))
@@ -583,9 +608,9 @@ class MainWindow(QtWidgets.QWidget):
             tooltip_changer = partial(self.content_tabs.setTabToolTip, i)
             edit = TextEdit('content', tooltip_changer)
             edit.setFont(font)
-            edit.setTabStopWidth(tabstopwidth)
+            edit.setTabStopDistance(tabstopwidth)
             if not wrap_lines:
-                edit.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+                edit.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
             self.content_tabs.addTab(edit, '{}'.format(i+1))
             self.contents.append(edit)
             if files[i]:
@@ -599,10 +624,10 @@ class MainWindow(QtWidgets.QWidget):
         parsed_groupbox = QtWidgets.QGroupBox('Parsed Tree')
         self.parsed = TextDisplay('parsed')
         self.parsed.setReadOnly(True)
-        self.parsed.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse | QtCore.Qt.TextSelectableByKeyboard)
+        self.parsed.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse | QtCore.Qt.TextInteractionFlag.TextSelectableByKeyboard)
         self.parsed.setFont(font)
         if not wrap_lines:
-            self.parsed.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+            self.parsed.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
         l = QtWidgets.QVBoxLayout()
         l.addWidget(self.parsed)
         parsed_groupbox.setLayout(l)
@@ -611,10 +636,10 @@ class MainWindow(QtWidgets.QWidget):
         transformed_groupbox = QtWidgets.QGroupBox('Transformed')
         self.transformed = TextDisplay('transformed')
         self.transformed.setReadOnly(True)
-        self.transformed.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse | QtCore.Qt.TextSelectableByKeyboard)
+        self.transformed.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse | QtCore.Qt.TextInteractionFlag.TextSelectableByKeyboard)
         self.transformed.setFont(font)
         if not wrap_lines:
-            self.transformed.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+            self.transformed.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
         l = QtWidgets.QVBoxLayout()
         l.addWidget(self.transformed)
         transformed_groupbox.setLayout(l)
@@ -624,15 +649,15 @@ class MainWindow(QtWidgets.QWidget):
         self.help_window.setWindowTitle('Help')
         self.help_window.setMinimumSize(int(minimal_window_size[0] * 0.8), int(minimal_window_size[1] * 0.8))
         self.help_window.setReadOnly(True)
-        self.help_window.setWindowModality(QtCore.Qt.WindowModal)
-        self.help_window.setWindowFlags(QtCore.Qt.Window)
+        self.help_window.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
+        self.help_window.setWindowFlags(QtCore.Qt.WindowType.Window)
         self.help_window.setMarkdown(readme_text)
         cursor = self.help_window.textCursor()
         self.help_window.selectAll()
         self.help_window.setFontPointSize(10)  # for some reason the default is quite small
         cursor.clearSelection()
         self.help_window.setTextCursor(cursor)
-        self.help_window.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse | QtCore.Qt.TextSelectableByKeyboard | QtCore.Qt.LinksAccessibleByMouse | QtCore.Qt.LinksAccessibleByKeyboard)
+        self.help_window.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse | QtCore.Qt.TextInteractionFlag.TextSelectableByKeyboard | QtCore.Qt.TextInteractionFlag.LinksAccessibleByMouse | QtCore.Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
 
 
         # settings window
@@ -646,47 +671,47 @@ class MainWindow(QtWidgets.QWidget):
         toolbar = QtWidgets.QToolBar(self)
 
         # parse and transform action
-        action = QtWidgets.QAction(load_icon('go'), 'Parse and transform (F5)', self)
-        action.setShortcut(QtGui.QKeySequence(QtCore.Qt.Key_F5))
+        action = QtGui.QAction(load_icon('go'), 'Parse and transform (F5)', self)
+        action.setShortcut(QtGui.QKeySequence(QtCore.Qt.Key.Key_F5))
         action.triggered.connect(self.update.emit)
         toolbar.addAction(action)
 
         toolbar.addSeparator()
 
         # new action
-        action = QtWidgets.QAction(load_icon('new'), 'New (Ctrl + N)', self)
-        action.setShortcut(QtGui.QKeySequence(QtCore.Qt.CTRL + QtCore.Qt.Key_N))
+        action = QtGui.QAction(load_icon('new'), 'New (Ctrl + N)', self)
+        action.setShortcut(QtGui.QKeySequence(QtCore.Qt.Modifier.CTRL | QtCore.Qt.Key.Key_N))
         action.triggered.connect(self.new_action)
         toolbar.addAction(action)
 
         # load action
-        action = QtWidgets.QAction(load_icon('load'), 'Load (Ctrl + L)', self)
-        action.setShortcut(QtGui.QKeySequence(QtCore.Qt.CTRL + QtCore.Qt.Key_L))
+        action = QtGui.QAction(load_icon('load'), 'Load (Ctrl + L)', self)
+        action.setShortcut(QtGui.QKeySequence(QtCore.Qt.Modifier.CTRL | QtCore.Qt.Key.Key_L))
         action.triggered.connect(self.load_action)
         toolbar.addAction(action)
 
         # save action
-        action = QtWidgets.QAction(load_icon('save'), 'Save (Ctrl + S)', self)
-        action.setShortcut(QtGui.QKeySequence(QtCore.Qt.CTRL + QtCore.Qt.Key_S))
+        action = QtGui.QAction(load_icon('save'), 'Save (Ctrl + S)', self)
+        action.setShortcut(QtGui.QKeySequence(QtCore.Qt.Modifier.CTRL | QtCore.Qt.Key.Key_S))
         action.triggered.connect(self.save_action)
         toolbar.addAction(action)
 
         # search action
-        action = QtWidgets.QAction(load_icon('search'), 'Search (Ctrl + F)', self)
-        action.setShortcut(QtGui.QKeySequence(QtCore.Qt.CTRL + QtCore.Qt.Key_F))
+        action = QtGui.QAction(load_icon('search'), 'Search (Ctrl + F)', self)
+        action.setShortcut(QtGui.QKeySequence(QtCore.Qt.Modifier.CTRL | QtCore.Qt.Key.Key_F))
         action.triggered.connect(self.search_action)
         toolbar.addAction(action)
 
         toolbar.addSeparator()
 
         # show settings action
-        action = QtWidgets.QAction(load_icon('settings'), 'Settings', self)
+        action = QtGui.QAction(load_icon('settings'), 'Settings', self)
         action.triggered.connect(self.settings_window.show)
         toolbar.addAction(action)
 
         # show help action
-        action = QtWidgets.QAction(load_icon('help'), 'Help (F1)', self)
-        action.setShortcut(QtGui.QKeySequence(QtCore.Qt.Key_F1))
+        action = QtGui.QAction(load_icon('help'), 'Help (F1)', self)
+        action.setShortcut(QtGui.QKeySequence(QtCore.Qt.Key.Key_F1))
         action.triggered.connect(self.help_window.show)
         toolbar.addAction(action)
 
@@ -694,7 +719,7 @@ class MainWindow(QtWidgets.QWidget):
         self.statusbar = QtWidgets.QStatusBar()
 
         # wrap grammar, transformer and content boxes in single widget
-        self.left_splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        self.left_splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
         self.left_splitter.addWidget(grammar_groupbox)
         self.left_splitter.addWidget(transformer_groupbox)
         self.left_splitter.addWidget(content_groupbox)
@@ -830,8 +855,8 @@ class MainWindow(QtWidgets.QWidget):
                         if settings['options.edit.automatic_save_preference'] == 1:
                             save = True
                         else:
-                            answer = QtWidgets.QMessageBox.warning(self, 'Unsaved modification', '{} tab {} contains unsaved modifications. Save?'.format(name, i+1), QtWidgets.QMessageBox.Ok | QtWidgets.QMessageBox.Cancel)
-                            save = answer == QtWidgets.QMessageBox.Ok
+                            answer = QtWidgets.QMessageBox.warning(self, 'Unsaved modification', '{} tab {} contains unsaved modifications. Save?'.format(name, i+1), QtWidgets.QMessageBox.StandardButton.Ok | QtWidgets.QMessageBox.StandardButton.Cancel)
+                            save = answer == QtWidgets.QMessageBox.StandardButton.Ok
                         if save:
                             edit.save()
 
@@ -867,7 +892,17 @@ def update(main_window: MainWindow):
     grammar = main_window.grammar()
     content = main_window.content()
     try:
-        parser = Lark(grammar, start=settings['options.lark.starting_rule'], parser=lark_parsers[settings['options.lark.parser']], debug=False)
+        options = {
+            'start': settings['options.lark.starting_rule'],
+            'parser': lark_parsers[settings['options.lark.parser']],
+            'maybe_placeholders': settings['options.lark.maybe_placeholders'],
+            'propagate_positions': settings['options.lark.propagate_positions'],
+            'debug': False
+        }
+        if options['parser'] == 'earley':
+            # ambiguity is only supported by the Earley parser
+            options['ambiguity'] = lark_ambiguities[settings['options.lark.ambiguity']]
+        parser = Lark(grammar, **options)
         parsed_tree = parser.parse(content)
     except Exception as e:
         main_window.set_parsed_error('{}: {}'.format(type(e).__name__, e))
@@ -917,7 +952,7 @@ def exception_hook(type, value, traceback):
 
 if __name__ == '__main__':
 
-    # fix PyQt5 eating exceptions (see http://stackoverflow.com/q/14493081/1536976)
+    # fix Qt eating exceptions (see http://stackoverflow.com/q/14493081/1536976)
     sys.excepthook = exception_hook
 
     # root path is file path
@@ -928,12 +963,13 @@ if __name__ == '__main__':
 
     # read settings
     settings_file = os.path.join(root_path, 'settings.json')
-    settings = default_settings
+    settings = dict(default_settings)
     try:
         text = common.read_text(settings_file)
-        settings = json.loads(text)
-        # we delete all keys in settings that are not in default_settings (cleanup obsolete keys)
-        settings = {k: v for k, v in settings.items() if k in default_settings}
+        stored_settings = json.loads(text)
+        # we only take keys from the stored settings that are in default_settings (cleanup obsolete keys), keys missing
+        # in the stored settings (e.g. new options) keep their default values
+        settings.update({k: v for k, v in stored_settings.items() if k in default_settings})
     except:
         pass
 
@@ -960,4 +996,4 @@ if __name__ == '__main__':
     window.update.emit()
 
     # start Qt app execution
-    sys.exit(app.exec_())
+    sys.exit(app.exec())

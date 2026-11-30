@@ -1,2 +1,0 @@
-lark-parser
-PyQt5

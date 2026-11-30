@@ -2,7 +2,7 @@
 Common classes/methods not directly related to the project.
 """
 
-from PyQt5 import QtWidgets, QtCore, QtGui
+from PySide6 import QtWidgets, QtCore, QtGui
 
 
 def read_text(file):
@@ -88,7 +88,7 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
 
     def lineNumberAreaPaintEvent(self, event):
         painter = QtGui.QPainter(self.line_number_area)
-        painter.fillRect(event.rect(), QtCore.Qt.lightGray)
+        painter.fillRect(event.rect(), QtCore.Qt.GlobalColor.lightGray)
 
         block = self.firstVisibleBlock()
         blockNumber = block.blockNumber()
@@ -97,8 +97,8 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
                 number = str(blockNumber + 1)
-                painter.setPen(QtCore.Qt.black)
-                painter.drawText(0, top, self.line_number_area.width(), self.fontMetrics().height(), QtCore.Qt.AlignRight, number)
+                painter.setPen(QtCore.Qt.GlobalColor.black)
+                painter.drawText(0, top, self.line_number_area.width(), self.fontMetrics().height(), QtCore.Qt.AlignmentFlag.AlignRight, number)
 
             block = block.next()
             top = bottom
@@ -128,7 +128,7 @@ def createTextCharFormat(foreground_color=None, background_color=None, style=Non
 
     if style:
         if 'bold' in style:
-            char_format.setFontWeight(QtGui.QFont.Bold)
+            char_format.setFontWeight(QtGui.QFont.Weight.Bold)
         if 'italic' in style:
             char_format.setFontItalic(True)
 
@@ -167,9 +167,9 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
     operators = [
          '=',
          '==', '!=', '<', '<=', '>', '>=',  # Comparison
-         r'\+', '-', r'\*', '/', '//', r'\%', r'\*\*',  # Arithmetic
-         r'\+=', '-=', r'\*=', '/=', r'\%=',  # In-place
-         r'\^', r'\|', r'\&', r'\~', '>>', '<<']  # Bitwise
+         r'\+', '-', r'\*', '/', '//', '%', r'\*\*',  # Arithmetic
+         r'\+=', '-=', r'\*=', '/=', '%=',  # In-place
+         r'\^', r'\|', '&', '~', '>>', '<<']  # Bitwise
 
     # Python braces
     braces = [r'\{', r'\}', r'\(', r'\)', r'\[', r'\]']
@@ -182,8 +182,8 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
 
         # Multi-line strings (expression, flag, style)
         # FIXME: The triple-quotes in these two lines will mess up the syntax highlighting from this point onward
-        self.tri_single = (QtCore.QRegExp("'''"), 1, PythonHighlighter.styles['string2'])
-        self.tri_double = (QtCore.QRegExp('"""'), 2, PythonHighlighter.styles['string2'])
+        self.tri_single = (QtCore.QRegularExpression("'''"), 1, PythonHighlighter.styles['string2'])
+        self.tri_double = (QtCore.QRegularExpression('"""'), 2, PythonHighlighter.styles['string2'])
 
         rules = []
 
@@ -216,8 +216,8 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
             (r'\b[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\b', 0, PythonHighlighter.styles['numbers']),
         ]
 
-        # Build a QRegExp for each pattern
-        self.rules = [(QtCore.QRegExp(pattern), index, fmt) for (pattern, index, fmt) in rules]
+        # Build a QRegularExpression for each pattern
+        self.rules = [(QtCore.QRegularExpression(pattern), index, fmt) for (pattern, index, fmt) in rules]
 
     def highlightBlock(self, text: str) -> None:
         """
@@ -225,14 +225,11 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
         """
         # Do other syntax formatting
         for expression, nth, format in self.rules:
-            index = expression.indexIn(text, 0)
-
-            while index >= 0:
-                # We actually want the index of the nth match
-                index = expression.pos(nth)
-                length = len(expression.cap(nth))
-                self.setFormat(index, length, format)
-                index = expression.indexIn(text, index + length)
+            matches = expression.globalMatch(text)
+            while matches.hasNext():
+                match = matches.next()
+                # We actually want the position of the nth captured group
+                self.setFormat(match.capturedStart(nth), match.capturedLength(nth), format)
 
         self.setCurrentBlockState(0)
 
@@ -244,7 +241,7 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
     def match_multiline(self, text, delimiter, in_state, style):
         """
         Do highlighting of multi-line strings. ``delimiter`` should be a
-        ``QRegExp`` for triple-single-quotes or triple-double-quotes, and
+        ``QRegularExpression`` for triple-single-quotes or triple-double-quotes, and
         ``in_state`` should be a unique integer to represent the corresponding
         state changes when inside those strings. Returns True if we're still
         inside a multi-line string when this function is finished.
@@ -255,17 +252,19 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
             add = 0
         # Otherwise, look for the delimiter on this line
         else:
-            start = delimiter.indexIn(text)
+            match = delimiter.match(text)
+            start = match.capturedStart()
             # Move past this match
-            add = delimiter.matchedLength()
+            add = match.capturedLength()
 
         # As long as there's a delimiter match on this line...
         while start >= 0:
             # Look for the ending delimiter
-            end = delimiter.indexIn(text, start + add)
+            match = delimiter.match(text, start + add)
+            end = match.capturedStart()
             # Ending delimiter on this line?
             if end >= add:
-                length = end - start + add + delimiter.matchedLength()
+                length = end - start + add + match.capturedLength()
                 self.setCurrentBlockState(0)
             # No; multi-line string
             else:
@@ -274,7 +273,7 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
             # Apply formatting
             self.setFormat(start, length, style)
             # Look for the next match
-            start = delimiter.indexIn(text, start + length)
+            start = delimiter.match(text, start + length).capturedStart()
 
         # Return True if still inside a multi-line string, False otherwise
         if self.currentBlockState() == in_state:

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lark-tester"
+version = "0.1.0"
+description = "A small PySide6 editor for rapid development and testing of Lark grammars and transformers."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Trilarion" }]
+requires-python = ">=3.9"
+dependencies = [
+    "lark>=1.3,<2",
+    "PySide6>=6.5",
+]
+
+[project.urls]
+Lark = "https://github.com/lark-parser/lark"
+
+[tool.setuptools]
+# the tester is run from the project folder (python lark_tester.py), resources are loaded relative to it
+py-modules = ["lark_tester", "common"]

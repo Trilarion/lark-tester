@@ -1,6 +1,6 @@
 # Lark parser tester
 
-A small Editor using PyQt5 for rapid development and testing of [Lark parser](https://github.com/lark-parser/lark)
+A small Editor written in PySide6 (Qt 6) for rapid development and testing of [Lark parser](https://github.com/lark-parser/lark)
 grammars and transformers. It can be found at https://github.com/Trilarion/lark-tester.
 
 ## Features
@@ -17,8 +17,15 @@ grammars and transformers. It can be found at https://github.com/Trilarion/lark-
 
 ### Getting started
 
-Make sure that the required dependencies (lark-parser and PyQt5) are installed, then run the *lark_tester.py* script, for
-example by executing *python lark_tester.py* after download of this software.
+Requires Python 3.9+, Lark 1.x (the `lark` package on PyPI, not the old `lark-parser` package) and PySide6, see
+`pyproject.toml`. Install the dependencies with `pip install -e .` in the project folder and start the
+tester with `python lark_tester.py`. The installed Lark version is shown in the window title.
+
+### Lark options
+
+The settings window (Lark group) offers the parser (Earley, LALR(1), CYK), the ambiguity handling (Earley only),
+the starting rule, `maybe_placeholders` (Lark 1.x default: on, an unmatched optional `[...]` yields `None`) and
+`propagate_positions`.
 
 ### Typical usage
 
