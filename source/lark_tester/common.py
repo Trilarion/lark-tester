@@ -15,11 +15,16 @@ ColorLike: TypeAlias = 'QtGui.QColor | QtCore.Qt.GlobalColor | str'
 
 def read_text(file: str | os.PathLike[str]) -> str:
     """
-    Reads a whole text file (UTF-8 encoded).
+    Reads a whole text file. UTF-8 (with or without BOM) is expected; a file that is not valid UTF-8 is decoded as
+    Windows-1252 instead, so no characters are lost (it is written back as UTF-8).
     """
-    with open(file, mode='r', encoding='utf-8', errors='ignore') as f:
-        text = f.read()
-    return text
+    with open(file, mode='rb') as f:
+        data = f.read()
+    try:
+        text = data.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        text = data.decode('cp1252', errors='replace')
+    return text.replace('\r\n', '\n').replace('\r', '\n')
 
 
 def write_text(file: str | os.PathLike[str], text: str) -> None:
@@ -206,24 +211,21 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
             # 'self'
             (r'\bself\b', 0, PythonHighlighter.styles['self']),
 
-            # Double-quoted string, possibly containing escape sequences
-            (r'"[^"\\]*(\\.[^"\\]*)*"', 0, PythonHighlighter.styles['string']),
-            # Single-quoted string, possibly containing escape sequences
-            (r"'[^'\\]*(\\.[^'\\]*)*'", 0, PythonHighlighter.styles['string']),
-
             # 'def' followed by an identifier
             (r'\bdef\b\s*(\w+)', 1, PythonHighlighter.styles['defclass']),
             # 'class' followed by an identifier
             (r'\bclass\b\s*(\w+)', 1, PythonHighlighter.styles['defclass']),
-
-            # from '#' until a newline
-            (r'#[^\n]*', 0, PythonHighlighter.styles['comment']),
 
             # Numeric literals
             (r'\b[+-]?[0-9]+[lL]?\b', 0, PythonHighlighter.styles['numbers']),
             (r'\b[+-]?0[xX][0-9A-Fa-f]+[lL]?\b', 0, PythonHighlighter.styles['numbers']),
             (r'\b[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\b', 0, PythonHighlighter.styles['numbers']),
         ]
+
+        # strings and comments are matched in one pass (leftmost match wins), so that a '#' inside a string is not a
+        # comment and quotes inside a comment are not strings
+        self.string_or_comment = QtCore.QRegularExpression(
+            r"""(?<string>"[^"\\]*(\\.[^"\\]*)*"|'[^'\\]*(\\.[^'\\]*)*')|(?<comment>#[^\n]*)""")
 
         # Build a QRegularExpression for each pattern
         self.rules: list[tuple[QtCore.QRegularExpression, int, QtGui.QTextCharFormat]] = [
@@ -241,12 +243,21 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
                 # We actually want the position of the nth captured group
                 self.setFormat(match.capturedStart(nth), match.capturedLength(nth), format)
 
+        matches = self.string_or_comment.globalMatch(text)
+        while matches.hasNext():
+            match = matches.next()
+            name = 'string' if match.capturedStart('string') >= 0 else 'comment'
+            self.setFormat(match.capturedStart(), match.capturedLength(), PythonHighlighter.styles[name])
+
         self.setCurrentBlockState(0)
 
-        # Do multi-line strings
-        in_multiline = self.match_multiline(text, *self.tri_single)
-        if not in_multiline:
-            in_multiline = self.match_multiline(text, *self.tri_double)
+        # Do multi-line strings; a block that continues a triple-double-quoted string must look for its delimiter first
+        delimiters = [self.tri_single, self.tri_double]
+        if self.previousBlockState() == self.tri_double[1]:
+            delimiters.reverse()
+        for delimiter in delimiters:
+            if self.match_multiline(text, *delimiter):
+                break
 
     def match_multiline(self, text: str, delimiter: QtCore.QRegularExpression, in_state: int,
                         style: QtGui.QTextCharFormat) -> bool:

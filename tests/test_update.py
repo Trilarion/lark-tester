@@ -1,0 +1,206 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+from conftest import StubWindow
+from lark_tester import app
+
+Factory = Callable[..., StubWindow]
+
+AMBIGUOUS_GRAMMAR = 'start: a | b\na: "x"\nb: "x"'
+
+
+def test_json_example_parses_and_transforms(settings: dict[str, Any], make_window: Factory, examples: dict[str, str]) -> None:
+    window = make_window(examples['grammar'], examples['content'], examples['transformer'])
+
+    app.update(window)
+
+    assert window.parsed
+    assert window.transformed == "key: ['item0', 'item1', 3.14]"
+    assert not window.parsed_error
+    assert not window.transformed_error
+    assert not window.messages
+
+
+def test_explicit_ambiguity_with_earley(settings: dict[str, Any], make_window: Factory) -> None:
+    settings['options.lark.parser'] = app.lark_parsers.index('earley')
+    settings['options.lark.ambiguity'] = app.lark_ambiguities.index('explicit')
+    window = make_window(AMBIGUOUS_GRAMMAR, 'x', 'class MyTransformer(Transformer):\n    pass\n')
+
+    app.update(window)
+
+    assert '_ambig' in window.parsed
+
+    settings['options.lark.ambiguity'] = app.lark_ambiguities.index('resolve')
+    window = make_window(AMBIGUOUS_GRAMMAR, 'x', 'class MyTransformer(Transformer):\n    pass\n')
+
+    app.update(window)
+
+    assert '_ambig' not in window.parsed
+
+
+@pytest.mark.parametrize('lexer', ['auto', 'basic', 'contextual'])
+def test_lalr_with_compatible_lexers(settings: dict[str, Any], make_window: Factory, lexer: str) -> None:
+    settings['options.lark.parser'] = app.lark_parsers.index('lalr')
+    settings['options.lark.lexer'] = app.lark_lexers.index(lexer)
+    window = make_window('start: "a" "b"', 'ab', 'class MyTransformer(Transformer):\n    pass\n')
+
+    app.update(window)
+
+    assert not window.parsed_error, window.parsed_error
+    assert window.parsed
+
+
+@pytest.mark.parametrize('lexer', ['auto', 'basic', 'dynamic', 'dynamic_complete'])
+def test_earley_with_compatible_lexers(settings: dict[str, Any], make_window: Factory, lexer: str) -> None:
+    settings['options.lark.parser'] = app.lark_parsers.index('earley')
+    settings['options.lark.lexer'] = app.lark_lexers.index(lexer)
+    window = make_window('start: "a" "b"', 'ab', 'class MyTransformer(Transformer):\n    pass\n')
+
+    app.update(window)
+
+    assert not window.parsed_error, window.parsed_error
+    assert window.parsed
+
+
+def test_contextual_lexer_with_earley_is_a_parse_error(settings: dict[str, Any], make_window: Factory) -> None:
+    settings['options.lark.parser'] = app.lark_parsers.index('earley')
+    settings['options.lark.lexer'] = app.lark_lexers.index('contextual')
+    window = make_window('start: "a"', 'a', '')
+
+    app.update(window)
+
+    assert window.parsed_error
+    assert window.messages == ['Exception during parse']
+
+
+def test_starting_rule_is_honored(settings: dict[str, Any], make_window: Factory) -> None:
+    grammar = 'start: "a"\nother: "b"'
+    transformer = 'class MyTransformer(Transformer):\n    pass\n'
+
+    window = make_window(grammar, 'b', transformer)
+    app.update(window)
+    assert window.parsed_error
+
+    settings['options.lark.starting_rule'] = 'other'
+    window = make_window(grammar, 'b', transformer)
+    app.update(window)
+    assert not window.parsed_error
+    assert window.parsed.startswith('other')
+
+
+def test_maybe_placeholders_option(settings: dict[str, Any], make_window: Factory) -> None:
+    grammar = 'start: "a" [B]\nB: "b"'
+    transformer = 'class MyTransformer(Transformer):\n    def start(self, items):\n        return items\n'
+
+    settings['options.lark.maybe_placeholders'] = True
+    window = make_window(grammar, 'a', transformer)
+    app.update(window)
+    assert window.transformed == 'None'
+
+    settings['options.lark.maybe_placeholders'] = False
+    window = make_window(grammar, 'a', transformer)
+    app.update(window)
+    assert window.transformed == ''
+    assert not window.transformed_error
+
+
+def test_propagate_positions_option(settings: dict[str, Any], make_window: Factory) -> None:
+    transformer = 'class MyTransformer(Transformer):\n    def start(self, items):\n        return getattr(self, "x", None)\n'
+    # the transformer cannot see meta without v_args(tree=True), so use it
+    transformer = (
+        'class MyTransformer(Transformer):\n'
+        '    @v_args(tree=True)\n'
+        '    def start(self, tree):\n'
+        '        return tree.meta.empty\n'
+    )
+    settings['options.lark.propagate_positions'] = False
+    window = make_window('start: "a"', 'a', transformer)
+    app.update(window)
+    assert window.transformed == 'True'
+
+    settings['options.lark.propagate_positions'] = True
+    window = make_window('start: "a"', 'a', transformer)
+    app.update(window)
+    assert window.transformed == 'False'
+
+
+@pytest.mark.parametrize(
+    ('returned', 'expected'),
+    [
+        ('[1, 2, 3]', '1\n2\n3'),
+        ('(1, 2)', '1\n2'),
+        ('{"a": 1, "b": 2}', 'a: 1\nb: 2'),
+        ('42', '42'),
+        ('None', 'None'),
+    ],
+)
+def test_transform_result_formatting(settings: dict[str, Any], make_window: Factory, returned: str, expected: str) -> None:
+    transformer = f'class MyTransformer(Transformer):\n    def start(self, items):\n        return {returned}\n'
+    window = make_window('start: "a"', 'a', transformer)
+
+    app.update(window)
+
+    assert window.transformed == expected
+
+
+@pytest.mark.parametrize(
+    ('transformer', 'error_prefix'),
+    [
+        ('def (', 'SyntaxError:'),
+        ('x = 1', 'NameError:'),  # MyTransformer is never defined
+        ('class MyTransformer(Transformer):\n    def start(self, items):\n        raise ValueError("boom")\n', 'VisitError:'),
+    ],
+)
+def test_transform_errors_keep_parse_output(
+    settings: dict[str, Any], make_window: Factory, transformer: str, error_prefix: str
+) -> None:
+    # make sure a MyTransformer left over from an earlier exec cannot hide a missing definition
+    app.__dict__.pop('MyTransformer', None)
+    window = make_window('start: "a"', 'a', transformer)
+
+    app.update(window)
+
+    assert window.parsed.startswith('start')
+    assert not window.parsed_error
+    assert window.transformed_error.startswith(error_prefix)
+    assert window.messages == ['Exception during transform']
+
+
+@pytest.mark.parametrize(
+    ('grammar', 'content', 'error_name'),
+    [
+        ('start: "a"', 'b', 'UnexpectedCharacters'),
+        ('start: "a" "b"', 'a', 'UnexpectedEOF'),
+        ('start: "a"', 'aa', 'UnexpectedCharacters'),
+        ('start: undefined_rule', 'a', 'GrammarError'),
+        ('start "a"', 'a', 'GrammarError'),
+    ],
+)
+def test_parse_errors_name_the_exception(
+    settings: dict[str, Any], make_window: Factory, grammar: str, content: str, error_name: str
+) -> None:
+    window = make_window(grammar, content, '')
+
+    app.update(window)
+
+    assert window.parsed_error.startswith(error_name + ':')
+    assert window.parsed == ''
+    assert window.transformed == ''
+    assert window.messages == ['Exception during parse']
+
+
+def test_transformer_namespace_is_isolated(settings: dict[str, Any], make_window: Factory) -> None:
+    good = 'class MyTransformer(Transformer):\n    pass\n'
+    app.update(make_window('start: "a"', 'a', good))
+
+    # a later run without MyTransformer must not reuse the earlier class
+    window = make_window('start: "a"', 'a', 'settings = None\n')
+    app.update(window)
+
+    assert window.transformed_error.startswith('NameError:')
+    assert not hasattr(app, 'MyTransformer')
+    assert app.settings is settings  # transformer code cannot clobber application globals

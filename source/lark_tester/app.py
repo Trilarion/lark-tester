@@ -7,20 +7,24 @@ from __future__ import annotations
 
 import sys
 import os
+import html
 import traceback
 from collections.abc import Callable
 from functools import partial
 import json
 from types import TracebackType
-from typing import Any, Literal, TypeAlias
+from typing import Any, Literal, Protocol, TypeAlias
 import lark
 from lark import Lark, Transformer, Discard, v_args  # Transformer, Discard, v_args might be used in the Transformer
 from PySide6 import QtWidgets, QtCore, QtGui
-import common
+from lark_tester import common
 
 # constants
-lark_parsers = ('earley', 'lalr', 'cyk')
-lark_parser_names = ('Earley', 'LALR(1)', 'CYK')
+lark_parsers = ('lalr', 'earley')
+lark_parser_names = ('LALR(1)', 'Earley')
+lark_lexers = ('auto', 'basic', 'contextual', 'dynamic', 'dynamic_complete')
+lark_lexer_names = ('Auto (contextual for LALR, dynamic for Earley)', 'Basic (LALR, Earley)', 'Contextual (LALR only)',
+                    'Dynamic (Earley only)', 'Dynamic complete (Earley only)')
 lark_ambiguities = ('resolve', 'explicit')  # only used by the Earley parser
 lark_ambiguity_names = ('Resolve (choose one derivation)', 'Explicit (show all derivations as _ambig nodes)')
 minimal_window_size = (1200, 800)
@@ -39,7 +43,8 @@ default_settings: dict[str, Any] = {
     'options.edit.wrap_lines': True,
     'options.edit.show_line_numbers': True,
     'options.edit.automatic_save_preference': 0,
-    'options.lark.parser': 0,
+    'options.lark.parser': 1,  # Earley, Lark's own default
+    'options.lark.lexer': 0,
     'options.lark.starting_rule': 'start',
     'options.lark.ambiguity': 0,
     'options.lark.maybe_placeholders': True,
@@ -78,23 +83,27 @@ class TextDisplay(common.CodeEditor):
         if mode not in ('parsed', 'transformed'):
             raise RuntimeError('unknown mode')
         self.mode = mode
-        self.file_filter = "All files (*.*)"
 
-    def save(self) -> None:
+    def save(self) -> bool:
         """
         Saves the content to file.
+        :return: True if the content was saved, False if cancelled or writing failed.
         """
         # show file save dialog
         file, _ = QtWidgets.QFileDialog.getSaveFileName(self, 'Save {} to file'.format(self.mode), settings['path.current'], "All files (*.*)")
 
         #  if the open save dialog was canceled or no file is given, do nothing
         if not file:
-            return
+            return False
 
         # we should save
         settings['path.current'] = os.path.dirname(file)
-        content = self.toPlainText()
-        common.write_text(file, content)
+        try:
+            common.write_text(file, self.toPlainText())
+        except OSError as e:
+            QtWidgets.QMessageBox.warning(self, 'Save failed', 'Could not save {}: {}'.format(file, e))
+            return False
+        return True
 
 
 class TextEdit(common.CodeEditor):
@@ -125,15 +134,30 @@ class TextEdit(common.CodeEditor):
         """
         Replace tab inputs with spaces, if desired (for 'grammar' and 'transformer' mode only)
         """
-        if self.mode in ('grammar', 'transformer') and settings['options.edit.tabs.replace'] and e.key() == QtCore.Qt.Key.Key_Tab:
+        if self.mode in ('grammar', 'transformer') and settings['options.edit.tabs.replace'] \
+                and e.key() == QtCore.Qt.Key.Key_Tab and e.modifiers() == QtCore.Qt.KeyboardModifier.NoModifier:
             self.insertPlainText(' ' * settings['options.edit.tabs.replacement_spaces'])
         else:
             super().keyPressEvent(e)
 
+    def confirm_discard(self) -> bool:
+        """
+        Asks whether unsaved modifications may be thrown away. Does not ask if there are none.
+        :return: True if it is ok to replace the content.
+        """
+        if not self.is_modified():
+            return True
+        answer = QtWidgets.QMessageBox.question(
+            self, 'Unsaved modification', 'The current content contains unsaved modifications. Discard them?',
+            QtWidgets.QMessageBox.StandardButton.Discard | QtWidgets.QMessageBox.StandardButton.Cancel)
+        return answer == QtWidgets.QMessageBox.StandardButton.Discard
+
     def new(self) -> None:
         """
-        Sets a new default text depending on the mode.
+        Sets a new default text depending on the mode (after confirming to discard unsaved modifications).
         """
+        if not self.confirm_discard():
+            return
         if self.mode == 'transformer':
             content = '# transformer\n\nclass MyTransformer(Transformer):\n    null = lambda self, _: None\n    true = lambda self, _: True\n    false = lambda self, _: False\n'
         elif self.mode == 'grammar':
@@ -143,7 +167,7 @@ class TextEdit(common.CodeEditor):
         self.setPlainText(content)
         self.file = None
         self.tooltip_changer(self.file)
-        self.read_content = ''
+        self.read_content = content
 
     def load(self, file: str | None = None) -> None:
         """
@@ -161,21 +185,28 @@ class TextEdit(common.CodeEditor):
             if not file:
                 return
 
-        # file exists, we should load it
+        # file exists, we should load it (unless that would silently discard modifications)
         settings['path.current'] = os.path.dirname(file)
-        content = common.read_text(file)
+        if not self.confirm_discard():
+            return
+        try:
+            content = common.read_text(file)
+        except OSError as e:
+            QtWidgets.QMessageBox.warning(self, 'Load failed', 'Could not read {}: {}'.format(file, e))
+            return
         self.file = file
         self.tooltip_changer(self.file)
-        self.read_content = content
 
-        # replace tabs if desired and set as content
+        # replace tabs if desired and set as content; the replaced text is the reference for is_modified()
         if settings['options.edit.tabs.replace']:
             content = content.replace('\t', ' ' * settings['options.edit.tabs.replacement_spaces'])
+        self.read_content = content
         self.setPlainText(content)
 
-    def save(self) -> None:
+    def save(self) -> bool:
         """
         Saves the content to file (either specified before or asks for a name.).
+        :return: True if the content was saved, False if cancelled or writing failed.
         """
         if self.file:
             file = self.file
@@ -185,15 +216,20 @@ class TextEdit(common.CodeEditor):
 
         #  if the open save dialog was canceled or no file is given, do nothing
         if not file:
-            return
+            return False
 
         # we should save
         settings['path.current'] = os.path.dirname(file)
         content = self.toPlainText()
-        common.write_text(file, content)
+        try:
+            common.write_text(file, content)
+        except OSError as e:
+            QtWidgets.QMessageBox.warning(self, 'Save failed', 'Could not save {}: {}'.format(file, e))
+            return False
         self.file = file
         self.tooltip_changer(self.file)
         self.read_content = content
+        return True
 
     def is_modified(self) -> bool:
         """
@@ -245,6 +281,11 @@ class SettingsWindow(QtWidgets.QWidget):
         self.lark_parser_combobox.addItems(lark_parser_names)
         self.lark_parser_combobox.setCurrentIndex(settings['options.lark.parser'])
 
+        self.lark_lexer_combobox = QtWidgets.QComboBox(self)
+        self.lark_lexer_combobox.addItems(lark_lexer_names)
+        self.lark_lexer_combobox.setCurrentIndex(settings['options.lark.lexer'])
+        self.lark_lexer_combobox.setToolTip('Lexer must fit the parser, otherwise Lark reports an error.')
+
         self.lark_ambiguity_combobox = QtWidgets.QComboBox(self)
         self.lark_ambiguity_combobox.addItems(lark_ambiguity_names)
         self.lark_ambiguity_combobox.setCurrentIndex(settings['options.lark.ambiguity'])
@@ -262,6 +303,7 @@ class SettingsWindow(QtWidgets.QWidget):
 
         l = QtWidgets.QFormLayout(lark_groupbox)
         l.addRow('Parser', self.lark_parser_combobox)
+        l.addRow('Lexer', self.lark_lexer_combobox)
         l.addRow('Ambiguity (Earley)', self.lark_ambiguity_combobox)
         l.addRow('Starting rule', self.lark_start_rule_edit)
         l.addRow('Maybe placeholders', self.lark_maybe_placeholders)
@@ -273,7 +315,7 @@ class SettingsWindow(QtWidgets.QWidget):
         self.edit_replace_tabs = QtWidgets.QCheckBox()
         self.edit_replace_tabs.setChecked(settings['options.edit.tabs.replace'])
         self.edit_number_spaces = QtWidgets.QSpinBox()
-        self.edit_number_spaces.setRange(0, 20)
+        self.edit_number_spaces.setRange(1, 20)
         self.edit_number_spaces.setValue(settings['options.edit.tabs.replacement_spaces'])
         self.edit_wrap_lines = QtWidgets.QCheckBox()
         self.edit_wrap_lines.setChecked(settings['options.edit.wrap_lines'])
@@ -294,6 +336,7 @@ class SettingsWindow(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
         layout.addWidget(lark_groupbox)
         layout.addWidget(edits_groupbox)
+        layout.addWidget(QtWidgets.QLabel('Edit options (except "Automatic save on exit") apply after a restart.'))
         layout.addStretch()
 
     def closeEvent(self, a0: QtGui.QCloseEvent) -> None:
@@ -303,6 +346,7 @@ class SettingsWindow(QtWidgets.QWidget):
 
         # update settings
         settings['options.lark.parser'] = self.lark_parser_combobox.currentIndex()
+        settings['options.lark.lexer'] = self.lark_lexer_combobox.currentIndex()
         starting_rule = self.lark_start_rule_edit.text()
         if starting_rule:
             settings['options.lark.starting_rule'] = starting_rule
@@ -330,8 +374,6 @@ class LarkHighlighter(QtGui.QSyntaxHighlighter):
 
     statements: tuple[str, ...] = ('%ignore', '%import', '%declare', '%override', '%extend')
 
-    operators: tuple[str, ...] = ('|', '?', '*', '+', '~')
-
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """
         Defines the Basic rules as well as color schemes.
@@ -343,16 +385,13 @@ class LarkHighlighter(QtGui.QSyntaxHighlighter):
         # rules
         rules += [(r'{}\b'.format(s), 'statement') for s in LarkHighlighter.statements]
 
-        rules += [
-            # from '//' until a newline
-            (r'//[^\n]*', 'comment'),
-
-            # Double-quoted string, possibly containing escape sequences
-            (r'"[^"\\]*(\\.[^"\\]*)*"', 'string'),
-        ]
 
         self.rules: list[tuple[QtCore.QRegularExpression, QtGui.QTextCharFormat]] = [
             (QtCore.QRegularExpression(pattern), LarkHighlighter.styles[format]) for (pattern, format) in rules]
+
+        # strings and comments are matched in one pass (leftmost match wins), so that '//' inside a string is not a
+        # comment and quotes inside a comment are not strings
+        self.string_or_comment = QtCore.QRegularExpression(r'(?<string>"[^"\\]*(\\.[^"\\]*)*")|(?<comment>//[^\n]*)')
 
     def highlightBlock(self, text: str) -> None:
         """
@@ -365,6 +404,12 @@ class LarkHighlighter(QtGui.QSyntaxHighlighter):
             while i.hasNext():
                 match = i.next()
                 self.setFormat(match.capturedStart(), match.capturedLength(), fmt)
+
+        matches = self.string_or_comment.globalMatch(text)
+        while matches.hasNext():
+            match = matches.next()
+            name = 'string' if match.capturedStart('string') >= 0 else 'comment'
+            self.setFormat(match.capturedStart(), match.capturedLength(), LarkHighlighter.styles[name])
 
 
 class SearchWidget(QtWidgets.QWidget):
@@ -791,12 +836,19 @@ class MainWindow(QtWidgets.QWidget):
         """
         self.parsed.setTextNoScroll(text)
 
+    @staticmethod
+    def error_html(text: str) -> str:
+        """
+        Error text as HTML: escaped (error messages may contain <, > or &) and with whitespace/line breaks preserved.
+        """
+        return '<pre style="color: red; font-weight: bold">{}</pre>'.format(html.escape(text))
+
     def set_parsed_error(self, text: str) -> None:
         """
         Sets the content of the parsed output edit area to text printed in red and scrolls up.
         """
         self.parsed.setPlainText('')
-        self.parsed.appendHtml('<font color="red"><strong>{}</strong></font>'.format(text))
+        self.parsed.appendHtml(self.error_html(text))
         # TODO better formatting to better show the position of the error?
 
     def set_transformed(self, text: str) -> None:
@@ -810,7 +862,7 @@ class MainWindow(QtWidgets.QWidget):
         Sets the content of the transformed output edit area to text printed in red and scrolls up.
         """
         self.transformed.setPlainText('')
-        self.transformed.appendHtml('<font color="red"><strong>{}</strong></font>'.format(text))
+        self.transformed.appendHtml(self.error_html(text))
 
     def show_message(self, text: str) -> None:
         """
@@ -877,12 +929,18 @@ class MainWindow(QtWidgets.QWidget):
                     edit = edits[i]
                     if edit.is_modified():
                         if settings['options.edit.automatic_save_preference'] == 1:
-                            save = True
+                            answer = QtWidgets.QMessageBox.StandardButton.Save
                         else:
-                            answer = QtWidgets.QMessageBox.warning(self, 'Unsaved modification', '{} tab {} contains unsaved modifications. Save?'.format(name, i+1), QtWidgets.QMessageBox.StandardButton.Ok | QtWidgets.QMessageBox.StandardButton.Cancel)
-                            save = answer == QtWidgets.QMessageBox.StandardButton.Ok
-                        if save:
-                            edit.save()
+                            answer = QtWidgets.QMessageBox.warning(
+                                self, 'Unsaved modification', '{} tab {} contains unsaved modifications.'.format(name, i+1),
+                                QtWidgets.QMessageBox.StandardButton.Save | QtWidgets.QMessageBox.StandardButton.Discard
+                                | QtWidgets.QMessageBox.StandardButton.Cancel)
+                        if answer == QtWidgets.QMessageBox.StandardButton.Cancel:
+                            event.ignore()  # keep the application open
+                            return
+                        if answer == QtWidgets.QMessageBox.StandardButton.Save and not edit.save():
+                            event.ignore()  # saving failed or was cancelled, don't lose the modifications
+                            return
 
         # update settings
         settings['window.size.width'] = self.width()
@@ -900,12 +958,26 @@ class MainWindow(QtWidgets.QWidget):
 
         # save setting
         text = json.dumps(settings, indent=1, sort_keys=True)
-        common.write_text(settings_file, text)
+        try:
+            common.write_text(settings_file, text)
+        except OSError as e:
+            QtWidgets.QMessageBox.warning(self, 'Settings not saved', 'Could not write {}: {}'.format(settings_file, e))
 
         event.accept()
 
 
-def update(main_window: MainWindow) -> None:
+class _UpdateWindow(Protocol):
+    def grammar(self) -> str: ...
+    def content(self) -> str: ...
+    def transformer(self) -> str: ...
+    def set_parsed(self, text: str) -> None: ...
+    def set_parsed_error(self, text: str) -> None: ...
+    def set_transformed(self, text: str) -> None: ...
+    def set_transformed_error(self, text: str) -> None: ...
+    def show_message(self, text: str) -> None: ...
+
+
+def update(main_window: _UpdateWindow) -> None:
     """
     One complete Lark run.
     :param main_window: The main window to retrieve and set text.
@@ -919,6 +991,7 @@ def update(main_window: MainWindow) -> None:
         options: dict[str, Any] = {
             'start': settings['options.lark.starting_rule'],
             'parser': lark_parsers[settings['options.lark.parser']],
+            'lexer': lark_lexers[settings['options.lark.lexer']],
             'maybe_placeholders': settings['options.lark.maybe_placeholders'],
             'propagate_positions': settings['options.lark.propagate_positions'],
             'debug': False
@@ -941,9 +1014,14 @@ def update(main_window: MainWindow) -> None:
     # then transform
     transformer = main_window.transformer()
     try:
-        # TODO make sure that the class is really called MyTransformer and maybe sanitize or other security checks
-        exec(transformer, globals(), globals())
-        transformed_object = MyTransformer().transform(parsed_tree)  # type: ignore[name-defined]  # MyTransformer is defined by the exec above
+        # the code runs in its own namespace (fresh for every run), so it can neither clobber the application's globals
+        # nor leave a MyTransformer behind that a later run would pick up
+        # TODO maybe sanitize or other security checks
+        namespace: dict[str, Any] = {'Lark': Lark, 'Transformer': Transformer, 'Discard': Discard, 'v_args': v_args}
+        exec(transformer, namespace)
+        if 'MyTransformer' not in namespace:
+            raise NameError("the transformer code must define a class 'MyTransformer'")
+        transformed_object = namespace['MyTransformer']().transform(parsed_tree)
         if isinstance(transformed_object, (list, tuple)):
             main_window.set_transformed('\n'.join((str(x) for x in transformed_object)))
         elif isinstance(transformed_object, dict):
@@ -962,9 +1040,62 @@ def load_icon(name: str) -> QtGui.QIcon:
     :param name: Just the name part from the icon file.
     :return: The QIcon.
     """
-    path = os.path.join(root_path, 'resources', 'icon_' + name + '.png')
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'resources', 'icon_' + name + '.png')
     icon = QtGui.QIcon(path)
     return icon
+
+
+def sanitize_settings(settings: dict[str, Any], root_path: str) -> None:
+    """
+    Replaces invalid values (wrong type, out of range) in the settings by their defaults, in place.
+    :param settings: The settings, containing all keys of default_settings.
+    :param root_path: Used as the file dialog directory if the stored one is invalid.
+    """
+
+    def is_int(value: Any) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool)
+
+    def reset(key: str) -> None:
+        default = default_settings[key]
+        settings[key] = list(default) if isinstance(default, list) else default
+
+    # selection indices must be valid (e.g. the removed CYK parser or a changed list order)
+    for key, count in (('options.lark.parser', len(lark_parsers)), ('options.lark.lexer', len(lark_lexers)),
+                       ('options.lark.ambiguity', len(lark_ambiguities)),
+                       ('options.edit.automatic_save_preference', len(automatic_save_preferences))):
+        if not is_int(settings[key]) or not 0 <= settings[key] < count:
+            reset(key)
+    for key in ('content.active_tab', 'grammar.active_tab', 'transformer.active_tab'):
+        if not is_int(settings[key]) or not 0 <= settings[key] < number_tabs:
+            reset(key)
+    # booleans
+    for key, default in default_settings.items():
+        if isinstance(default, bool) and not isinstance(settings[key], bool):
+            reset(key)
+    # numbers
+    if not is_int(settings['options.edit.tabs.replacement_spaces']) or not 1 <= settings['options.edit.tabs.replacement_spaces'] <= 20:
+        reset('options.edit.tabs.replacement_spaces')
+    for key in ('window.size.width', 'window.size.height'):
+        if not is_int(settings[key]) or settings[key] <= 0:
+            reset(key)
+    # the starting rule must be a non-empty string
+    if not isinstance(settings['options.lark.starting_rule'], str) or not settings['options.lark.starting_rule'].strip():
+        reset('options.lark.starting_rule')
+    # splitter sizes: None or a list of integers
+    for key in ('window.splitter.columns.size', 'window.splitter.left.size'):
+        sizes = settings[key]
+        if sizes is not None and not (isinstance(sizes, list) and sizes and all(is_int(x) and x >= 0 for x in sizes)):
+            reset(key)
+    # file lists: one entry (path or None) per tab
+    for key in ('content.files', 'grammar.files', 'transformer.files'):
+        files = settings[key]
+        if not isinstance(files, list):
+            files = []
+        files = [x if isinstance(x, str) and x else None for x in files[:number_tabs]]
+        settings[key] = files + [None] * (number_tabs - len(files))
+    # remove broken paths
+    if not isinstance(settings['path.current'], str) or not os.path.isdir(settings['path.current']):
+        settings['path.current'] = root_path
 
 
 def exception_hook(exc_type: type[BaseException], exc_value: BaseException, exc_traceback: TracebackType | None) -> None:
@@ -979,11 +1110,14 @@ if __name__ == '__main__':
     # fix Qt eating exceptions (see http://stackoverflow.com/q/14493081/1536976)
     sys.excepthook = exception_hook
 
-    # root path is file path
-    root_path = os.path.dirname(__file__)
+    # root path is the project directory, two levels above this source file
+    root_path = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir, os.pardir))
 
-    # read readme file (for the help window)
-    readme_text = common.read_text(os.path.join(root_path, 'README.md'))
+    # read readme file (for the help window), the application also works without it
+    try:
+        readme_text = common.read_text(os.path.join(root_path, 'README.md'))
+    except OSError:
+        readme_text = 'README.md not found.'
 
     # read settings
     settings_file = os.path.join(root_path, 'settings.json')
@@ -993,18 +1127,17 @@ if __name__ == '__main__':
         stored_settings = json.loads(text)
         # we only take keys from the stored settings that are in default_settings (cleanup obsolete keys), keys missing
         # in the stored settings (e.g. new options) keep their default values
-        settings.update({k: v for k, v in stored_settings.items() if k in default_settings})
-    except:
-        pass
+        if isinstance(stored_settings, dict):
+            settings.update({k: v for k, v in stored_settings.items() if k in default_settings})
+    except (OSError, ValueError):
+        pass  # no or unreadable settings file, use the defaults
 
     # create app
     app = QtWidgets.QApplication([])
     app.setWindowIcon(load_icon('app'))
 
-    # fix settings
-    # remove broken paths
-    if not isinstance(settings['path.current'], str) or not os.path.isdir(settings['path.current']):
-        settings['path.current'] = root_path
+    # fix invalid stored values
+    sanitize_settings(settings, root_path)
     # screen got smaller than last time, adapt
     screen_size = app.primaryScreen().size()
     if settings['window.size.width'] > screen_size.width() or settings['window.size.height'] > screen_size.height():
