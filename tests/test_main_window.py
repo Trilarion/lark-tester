@@ -4,9 +4,76 @@ import json
 from pathlib import Path
 from typing import Any
 
-from PySide6 import QtWidgets
+import pytest
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtTest import QTest
 
 from lark_tester import MainWindow, app
+
+
+def test_position_follows_focus_and_tabs_without_hiding_messages(
+    qapp: QtWidgets.QApplication, isolated_app_globals: Path
+) -> None:
+    window = MainWindow()
+    window.show()
+    qapp.processEvents()
+    editor = window.grammars[0]
+    editor.setFocus()
+    assert window.position_button.text() == 'Line 1, Column 1'
+    editor.insertPlainText('start: "a"\nabc')
+    assert window.position_button.text() == 'Line 2, Column 4'
+
+    window.show_message('Exception during parse')
+    window.set_parsed('output')
+    assert window.position_button.isVisible()
+    assert window.position_button.text() == 'Line 2, Column 4'
+    window.grammar_tabs.setCurrentIndex(1)
+    assert window.position_button.text() == 'Line 1, Column 1'
+    window.parsed.setFocus()
+    window.parsed.moveCursor(QtGui.QTextCursor.MoveOperation.End)
+    assert window.position_button.text() == 'Line 1, Column 7'
+    assert window.statusbar.currentMessage() == 'Exception during parse'
+    window.deleteLater()
+
+
+def test_go_to_lark_column_after_non_bmp_character(
+    qapp: QtWidgets.QApplication, isolated_app_globals: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = MainWindow()
+    window.show()
+    qapp.processEvents()
+    editor = window.contents[0]
+    editor.setFocus()
+    editor.setPlainText('first\n🎻x!')
+    window.grammars[0].setPlainText(r'start: "first" "\n" "🎻" "x" "."')
+    app.update(window)
+    assert 'line 2 col 3' in window.parsed.toPlainText()
+
+    monkeypatch.setattr(QtWidgets.QInputDialog, 'getText', lambda *a, **kw: ('2:3', True))
+    QTest.keyClick(editor, QtCore.Qt.Key.Key_G, QtCore.Qt.KeyboardModifier.ControlModifier)
+    assert window.position_button.text() == 'Line 2, Column 3'
+    assert editor.document().characterAt(editor.textCursor().position()) == '!'
+    assert editor.hasFocus()
+    window.deleteLater()
+
+
+def test_go_to_line_and_invalid_or_cancelled_position(
+    qapp: QtWidgets.QApplication, isolated_app_globals: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = MainWindow()
+    window.show()
+    qapp.processEvents()
+    editor = window.transformers[0]
+    editor.setFocus()
+    editor.setPlainText('first\nsecond')
+    answer = ('2', True)
+    monkeypatch.setattr(QtWidgets.QInputDialog, 'getText', lambda *a, **kw: answer)
+    window.position_button.click()
+    assert editor.textCursor().position() == 6
+    for answer in [('1:2', False), ('0', True), ('3', True), ('1:7', True), ('bad', True)]:
+        window.position_button.click()
+        assert editor.textCursor().position() == 6
+    window.deleteLater()
 
 
 def test_main_window_runs_json_example(
