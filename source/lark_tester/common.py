@@ -68,6 +68,34 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
 
         self.updateLineNumberAreaWidth(0)
 
+    def cursorLineColumn(self) -> tuple[int, int]:
+        """
+        Return the one-based logical line and column at the moving end of the selection.
+        """
+        cursor = self.textCursor()
+        cursor.clearSelection()
+        cursor.movePosition(QtGui.QTextCursor.MoveOperation.StartOfBlock, QtGui.QTextCursor.MoveMode.KeepAnchor)
+        # Lark counts Unicode code points, whereas Qt cursor offsets count UTF-16 code units.
+        return cursor.blockNumber() + 1, len(cursor.selectedText()) + 1
+
+    def goToLineColumn(self, line: int, column: int) -> bool:
+        """
+        Move to a one-based position, leaving the cursor untouched if it is outside the document.
+        """
+        if not 1 <= line <= self.blockCount():
+            return False
+        block = self.document().findBlockByNumber(line - 1)
+        text = block.text()
+        if not 1 <= column <= len(text) + 1:
+            return False
+        offset = len(text[:column - 1].encode('utf-16-le')) // 2
+        cursor = QtGui.QTextCursor(block)
+        cursor.setPosition(block.position() + offset)
+        self.setTextCursor(cursor)
+        self.centerCursor()
+        self.setFocus()
+        return True
+
     def updateLineNumberAreaWidth(self, newBlockCount: int) -> None:
         self.setViewportMargins(self.lineNumberAreaWidth(), 0, 0, 0)
 

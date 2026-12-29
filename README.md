@@ -38,11 +38,18 @@ The transformer must define a class `MyTransformer(Transformer)`; `Lark`, `Trans
 and `v_args` are available without import. The transformer text is executed as Python code, so only
 use transformers you trust.
 
+### Finding an error position
+
+The status bar shows the cursor's line and column in the active editor or output. Both start at 1.
+Click the position or press Ctrl+G and enter `12:5` to jump to line 12, column 5. Enter just `12`
+to go to the start of that line. Wrapped lines keep their original line and column numbers.
+
 ### Keyboard shortcuts
 
 - F1 : Shows help window
 - F5 : Executes a parse and transform the content with Lark run
 - Ctrl+F : Toggles search area
+- Ctrl+G goes to a line or `line:column` in the active text pane
 - Ctrl+L : Loads from file in actual tab window
 - Ctrl+N : Creates new/empty content in actual tab window
 - Ctrl+S : Saves actual tab window content to file

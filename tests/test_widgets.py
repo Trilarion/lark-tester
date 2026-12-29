@@ -73,6 +73,23 @@ def test_line_number_area_width_grows_with_digits(qapp: QtWidgets.QApplication) 
     assert common.CodeEditor(False).lineNumberAreaWidth() == 0
 
 
+def test_position_uses_logical_lines_and_preserves_selection(qapp: QtWidgets.QApplication) -> None:
+    editor = common.CodeEditor(False)
+    editor.resize(120, 100)
+    line = 'word ' * 40 + 'end'
+    editor.setPlainText(f'first\n{line}')
+    editor.show()
+    qapp.processEvents()
+    editor.moveCursor(QtGui.QTextCursor.MoveOperation.End, QtGui.QTextCursor.MoveMode.KeepAnchor)
+    layout = editor.document().lastBlock().layout()
+    assert layout is not None and layout.lineCount() > 1
+    assert editor.cursorLineColumn() == (2, len(line) + 1)
+    assert editor.textCursor().hasSelection()
+    assert editor.goToLineColumn(2, len(line) + 1)
+    assert editor.textCursor().atEnd() and not editor.textCursor().hasSelection()
+    editor.deleteLater()
+
+
 def test_default_settings_are_consistent() -> None:
     defaults = app.default_settings
     for key, values, names in (

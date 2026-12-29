@@ -786,6 +786,13 @@ class MainWindow(QtWidgets.QWidget):
 
         # status bar
         self.statusbar = QtWidgets.QStatusBar()
+        self.position_button = QtWidgets.QToolButton()
+        self.position_button.setAutoRaise(True)
+        self.position_button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.position_button.setToolTip('Go to line and column (Ctrl+G)')
+        self.position_button.clicked.connect(self.go_to_position)
+        QtGui.QShortcut(QtGui.QKeySequence('Ctrl+G'), self).activated.connect(self.go_to_position)
+        self.statusbar.addPermanentWidget(self.position_button)
 
         # wrap grammar, transformer and content boxes in single widget
         self.left_splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
@@ -811,6 +818,51 @@ class MainWindow(QtWidgets.QWidget):
         layout.addWidget(self.search_area)
         layout.addWidget(self.column_splitter, stretch=1)
         layout.addWidget(self.statusbar)
+
+        self._position_editor: common.CodeEditor = self.grammars[self.grammar_tabs.currentIndex()]
+        for editor in self.findChildren(common.CodeEditor):
+            editor.installEventFilter(self)
+            editor.cursorPositionChanged.connect(self._update_position)
+        self._update_position()
+
+    def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
+        """
+        Track the last focused editor, or its replacement when switching tabs.
+        """
+        if isinstance(watched, common.CodeEditor) and (
+            event.type() == QtCore.QEvent.Type.FocusIn
+            or (event.type() == QtCore.QEvent.Type.Show and self._position_editor.isHidden())
+        ):
+            self._position_editor = watched
+            self._update_position()
+        return super().eventFilter(watched, event)
+
+    def _update_position(self) -> None:
+        """
+        Keep the position visible alongside temporary status messages.
+        """
+        line, column = self._position_editor.cursorLineColumn()
+        self.position_button.setText(f'Line {line}, Column {column}')
+
+    def go_to_position(self) -> None:
+        """
+        Prompt for a line and optional column in the active editor or output.
+        """
+        editor = self._position_editor
+        line, column = editor.cursorLineColumn()
+        value, accepted = QtWidgets.QInputDialog.getText(
+            self, 'Go to position', 'Line or line:column', text=f'{line}:{column}')
+        if not accepted:
+            return
+        row, separator, col = value.partition(':')
+        try:
+            line = int(row)
+            column = int(col) if separator else 1
+        except ValueError:
+            self.show_message('Enter a line or line:column.')
+            return
+        if not editor.goToLineColumn(line, column):
+            self.show_message('Position outside the document.')
 
     def content(self) -> str:
         """
