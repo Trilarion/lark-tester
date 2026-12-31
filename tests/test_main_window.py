@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import lark
 import pytest
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
@@ -25,13 +26,13 @@ def test_position_follows_focus_and_tabs_without_hiding_messages(
     assert window.position_button.text() == 'Line 2, Column 4'
 
     window.show_message('Exception during parse')
-    window.set_parsed('output')
+    window.set_parsed(lark.Tree('output', []))
     assert window.position_button.isVisible()
     assert window.position_button.text() == 'Line 2, Column 4'
     window.grammar_tabs.setCurrentIndex(1)
     assert window.position_button.text() == 'Line 1, Column 1'
     window.parsed.setFocus()
-    window.parsed.moveCursor(QtGui.QTextCursor.MoveOperation.End)
+    window.parsed.moveCursor(QtGui.QTextCursor.MoveOperation.EndOfLine)
     assert window.position_button.text() == 'Line 1, Column 7'
     assert window.statusbar.currentMessage() == 'Exception during parse'
     window.deleteLater()
