@@ -42,7 +42,7 @@ use transformers you trust.
 
 The status bar shows the cursor's line and column in the active editor or output. Both start at 1.
 Click the position or press Ctrl+G and enter `12:5` to jump to line 12, column 5. Enter just `12`
-to go to the start of that line. Wrapped lines keep their original line and column numbers.
+to go to the start of that line. Wrapped lines keep their original line and column numbers. The collapsible parse tree has no text cursor, so it shows "Tree view" instead.
 
 ### Keyboard shortcuts
 

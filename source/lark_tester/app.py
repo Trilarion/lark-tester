@@ -851,19 +851,26 @@ class MainWindow(QtWidgets.QWidget):
         layout.addWidget(self.column_splitter, stretch=1)
         layout.addWidget(self.statusbar)
 
-        self._position_editor: common.CodeEditor = self.grammars[self.grammar_tabs.currentIndex()]
+        # the editor whose position is shown, None while the parse tree view has the focus (it has no text cursor)
+        self._position_editor: common.CodeEditor | None = self.grammars[self.grammar_tabs.currentIndex()]
         for editor in self.findChildren(common.CodeEditor):
             editor.installEventFilter(self)
             editor.cursorPositionChanged.connect(self._update_position)
+        self.parsed_tree.installEventFilter(self)
         self._update_position()
 
     def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
         """
         Track the last focused editor, or its replacement when switching tabs.
         """
-        if isinstance(watched, common.CodeEditor) and (
+        if watched is self.parsed_tree:
+            if event.type() == QtCore.QEvent.Type.FocusIn:
+                self._position_editor = None
+                self._update_position()
+        elif isinstance(watched, common.CodeEditor) and (
             event.type() == QtCore.QEvent.Type.FocusIn
-            or (event.type() == QtCore.QEvent.Type.Show and self._position_editor.isHidden())
+            or (event.type() == QtCore.QEvent.Type.Show
+                and (self._position_editor.isHidden() if self._position_editor else self.parsed_tree.isHidden()))
         ):
             self._position_editor = watched
             self._update_position()
@@ -873,6 +880,9 @@ class MainWindow(QtWidgets.QWidget):
         """
         Keep the position visible alongside temporary status messages.
         """
+        if self._position_editor is None:
+            self.position_button.setText('Tree view')
+            return
         line, column = self._position_editor.cursorLineColumn()
         self.position_button.setText(f'Line {line}, Column {column}')
 
@@ -881,6 +891,9 @@ class MainWindow(QtWidgets.QWidget):
         Prompt for a line and optional column in the active editor or output.
         """
         editor = self._position_editor
+        if editor is None:
+            self.show_message('The tree view has no line and column.')
+            return
         line, column = editor.cursorLineColumn()
         value, accepted = QtWidgets.QInputDialog.getText(
             self, 'Go to position', 'Line or line:column', text=f'{line}:{column}')

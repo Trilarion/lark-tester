@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import lark
 import pytest
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
@@ -25,15 +26,61 @@ def test_position_follows_focus_and_tabs_without_hiding_messages(
     assert window.position_button.text() == 'Line 2, Column 4'
 
     window.show_message('Exception during parse')
-    window.set_parsed('output')
+    window.set_parsed(lark.Tree('output', []))
     assert window.position_button.isVisible()
     assert window.position_button.text() == 'Line 2, Column 4'
     window.grammar_tabs.setCurrentIndex(1)
     assert window.position_button.text() == 'Line 1, Column 1'
     window.parsed.setFocus()
     window.parsed.moveCursor(QtGui.QTextCursor.MoveOperation.End)
-    assert window.position_button.text() == 'Line 1, Column 7'
+    assert window.position_button.text() == 'Line 2, Column 1'
     assert window.statusbar.currentMessage() == 'Exception during parse'
+    window.deleteLater()
+
+
+def test_position_in_tree_view(
+    qapp: QtWidgets.QApplication, isolated_app_globals: Path, settings: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings['options.lark.tree_view'] = True
+    window = MainWindow()
+    window.show()
+    qapp.processEvents()
+    window.grammars[0].setPlainText('start: "a"')
+    window.contents[0].setPlainText('a')
+    window.transformers[0].setPlainText('class MyTransformer(Transformer):\n    pass')
+    app.update(window)
+    assert window.parsed_stack.currentWidget() is window.parsed_tree
+
+    window.contents[0].setFocus()
+    assert window.position_button.text() == 'Line 1, Column 1'
+    window.parsed_tree.setFocus()
+    assert window.position_button.text() == 'Tree view'
+    asked: list[bool] = []
+    monkeypatch.setattr(QtWidgets.QInputDialog, 'getText', lambda *a, **kw: asked.append(True) or ('1', True))
+    window.go_to_position()
+    assert not asked
+    assert window.statusbar.currentMessage() == 'The tree view has no line and column.'
+
+    # switching a tab while the tree has the focus keeps the tree view display
+    for tabs in (window.grammar_tabs, window.content_tabs, window.transformer_tabs):
+        tabs.setCurrentIndex(1)
+        assert window.position_button.text() == 'Tree view'
+        tabs.setCurrentIndex(0)
+        assert window.position_button.text() == 'Tree view'
+        bar = tabs.tabBar()
+        QTest.mouseClick(bar, QtCore.Qt.MouseButton.LeftButton, pos=bar.tabRect(1).center())
+        assert tabs.currentIndex() == 1
+        assert window.position_button.text() == 'Tree view'
+        tabs.setCurrentIndex(0)
+
+    # switching back to the text view picks up the output text edit again
+    window.settings_window.show_tree_view.setChecked(False)
+    window.settings_window.close()
+    app.update(window)
+    qapp.processEvents()
+    assert window.position_button.text() != 'Tree view'
+    window.contents[0].setFocus()
+    assert window.position_button.text() == 'Line 1, Column 1'
     window.deleteLater()
 
 
