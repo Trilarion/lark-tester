@@ -1504,7 +1504,11 @@ if __name__ == '__main__':
     window.show()
     window.update.connect(partial(update, window))
     window.automatic_update.connect(partial(update, window, automatic=True))
-    window.update.emit()
+    if window.grammar().strip():
+        window.update.emit()
+    else:
+        # nothing to parse yet, only apply the loaded transformer for later automatic runs
+        window.prepare_run(automatic=False)
 
     # start Qt app execution
     sys.exit(app.exec())
