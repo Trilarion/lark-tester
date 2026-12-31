@@ -56,6 +56,10 @@ select all (Ctrl+A) are available.
 Settings are stored in *settings.json* in the project root; delete it to return to the defaults.
 Saved tabs are reloaded at the next start, and some edit settings only take effect after a restart.
 
+Enable **Collapsible parse tree** in the Lark settings and press F5 to browse rules and tokens.
+Expand a rule to inspect its children. Ctrl+S in the tree saves the full indented text, even when
+branches are collapsed. Clear the setting and press F5 to return to the searchable text view.
+
 ## Contribution
 
 Contributions are welcome: create an [issue](https://github.com/Trilarion/lark-tester/issues) or a pull
