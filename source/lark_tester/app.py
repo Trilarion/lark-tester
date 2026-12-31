@@ -13,6 +13,7 @@ from collections.abc import Callable
 from functools import partial
 import json
 import pprint
+import re
 from types import TracebackType
 from typing import Any, Literal, Protocol, TypeAlias
 import lark
@@ -30,10 +31,16 @@ lark_ambiguities = ('resolve', 'explicit')  # only used by the Earley parser
 lark_ambiguity_names = ('Resolve (choose one derivation)', 'Explicit (show all derivations as _ambig nodes)')
 transformed_format_names = ('Simple (one line per item)', 'Python structure (indented)')
 transformed_width = 80  # line width of the Python structure format
+color_schemes = (None, QtCore.Qt.ColorScheme.Light, QtCore.Qt.ColorScheme.Dark)  # None: scheme of the system
+color_scheme_names = ('System', 'Light', 'Dark')
+icon_sizes = (16, 24, 32, 48, 64, 128)
 minimal_window_size = (1200, 800)
 number_tabs = 4
 automatic_update_delay = 700  # ms without further changes before an automatic run
 automatic_save_preferences = ['Ask for every open file', 'Always save', 'Never save']
+
+error_color = 'red'
+error_color_dark = '#ff7b72'
 
 #: modes of the read-only output displays
 DisplayMode: TypeAlias = Literal['parsed', 'transformed']
@@ -57,6 +64,7 @@ default_settings: dict[str, Any] = {
     'options.lark.highlight_output': True,
     'options.lark.transformed_format': 0,
     'options.lark.automatic_update': False,
+    'options.window.color_scheme': 0,
     'window.size.width': minimal_window_size[0],
     'window.size.height': minimal_window_size[1],
     'path.current': '',  # last used directory in file dialogs, set to the root path at start if missing or invalid
@@ -365,11 +373,23 @@ class SettingsWindow(QtWidgets.QWidget):
         l.addRow('Show line numbers', self.edit_show_line_numbers)
         l.addRow('Automatic save on exit', self.edit_automatic_save)
 
+        # window group box
+        window_groupbox = QtWidgets.QGroupBox('Window')
+
+        self.color_scheme_combobox = QtWidgets.QComboBox()
+        self.color_scheme_combobox.addItems(color_scheme_names)
+        self.color_scheme_combobox.setCurrentIndex(settings['options.window.color_scheme'])
+
+        l = QtWidgets.QFormLayout(window_groupbox)
+        l.addRow('Color scheme', self.color_scheme_combobox)
+
         # put all the group boxes in one layout
         layout = QtWidgets.QVBoxLayout(self)
         layout.addWidget(lark_groupbox)
         layout.addWidget(edits_groupbox)
-        layout.addWidget(QtWidgets.QLabel('Edit options (except "Automatic save on exit") apply after a restart.'))
+        layout.addWidget(window_groupbox)
+        layout.addWidget(QtWidgets.QLabel(
+            'The color scheme and the edit options (except "Automatic save on exit") apply after a restart.'))
         layout.addStretch()
 
     def closeEvent(self, a0: QtGui.QCloseEvent) -> None:
@@ -395,6 +415,7 @@ class SettingsWindow(QtWidgets.QWidget):
         settings['options.edit.wrap_lines'] = self.edit_wrap_lines.isChecked()
         settings['options.edit.show_line_numbers'] = self.edit_show_line_numbers.isChecked()
         settings['options.edit.automatic_save_preference'] = self.edit_automatic_save.currentIndex()
+        settings['options.window.color_scheme'] = self.color_scheme_combobox.currentIndex()
         self.changed.emit()
 
 
@@ -416,6 +437,18 @@ class LarkHighlighter(QtGui.QSyntaxHighlighter):
         'operator': common.createTextCharFormat('dimgray', style='bold')
     }
 
+    # the same on a dark background
+    dark_styles: dict[str, QtGui.QTextCharFormat] = {
+        'statement': common.createTextCharFormat('#6cb6ff', style='bold'),
+        'comment': common.createTextCharFormat('#a0a0a0', style='italic'),
+        'string': common.createTextCharFormat('#4ec9b0', style='bold'),
+        'regexp': common.createTextCharFormat('#8fce7a'),
+        'rule': common.createTextCharFormat('#e08ee0'),
+        'terminal': common.createTextCharFormat('#e0a878'),
+        'number': common.createTextCharFormat('#6cb6ff'),
+        'operator': common.createTextCharFormat('#c0c0c0', style='bold')
+    }
+
     # the names are keys of styles, the leftmost match wins and at the same position the first one in this list
     tokens: tuple[tuple[str, str], ...] = (
         ('comment', r'(?://|#).*'),
@@ -430,9 +463,11 @@ class LarkHighlighter(QtGui.QSyntaxHighlighter):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """
-        Combines the tokens to a single regular expression.
+        Selects the styles and combines the tokens to a single regular expression.
         """
         super().__init__(*args, **kwargs)
+        if common.is_dark():
+            self.styles = self.dark_styles
         self.regex = QtCore.QRegularExpression('|'.join(f'(?<{name}>{pattern})' for name, pattern in self.tokens))
 
     def highlightBlock(self, text: str) -> None:
@@ -478,11 +513,20 @@ class ParseHighlighter(QtGui.QSyntaxHighlighter):
         'none': LarkHighlighter.styles['comment']
     }
 
+    # the same on a dark background
+    dark_styles: dict[str, QtGui.QTextCharFormat] = {
+        'rule': LarkHighlighter.dark_styles['rule'],
+        'value': LarkHighlighter.dark_styles['string'],
+        'none': LarkHighlighter.dark_styles['comment']
+    }
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """
-        Starts without any highlighting.
+        Selects the styles, starts without any highlighting.
         """
         super().__init__(*args, **kwargs)
+        if common.is_dark():
+            self.styles = self.dark_styles
         self.lines: list[tuple[int, str]] = []  # see _pretty_styles()
 
     def highlightBlock(self, text: str) -> None:
@@ -538,11 +582,13 @@ class SearchWidget(QtWidgets.QWidget):
         layout.addWidget(self.button_next)
         layout.addStretch()
 
-        # format for highlighting all search results
-        self.fmt_all = common.createTextCharFormat(background_color=QtCore.Qt.GlobalColor.yellow)
-
-        # format for highlighting the next search result
-        self.fmt_current = common.createTextCharFormat(QtCore.Qt.GlobalColor.white, QtCore.Qt.GlobalColor.blue)
+        # formats for highlighting all search results and the next search result
+        if common.is_dark():
+            self.fmt_all = common.createTextCharFormat('white', '#6b5900')
+            self.fmt_current = common.createTextCharFormat('black', '#6cb6ff')
+        else:
+            self.fmt_all = common.createTextCharFormat(background_color=QtCore.Qt.GlobalColor.yellow)
+            self.fmt_current = common.createTextCharFormat(QtCore.Qt.GlobalColor.white, QtCore.Qt.GlobalColor.blue)
 
     def start_search(self, target: TextEdit | TextDisplay) -> None:
         """
@@ -1094,7 +1140,8 @@ class MainWindow(QtWidgets.QWidget):
         """
         Error text as HTML: escaped (error messages may contain <, > or &) and with whitespace/line breaks preserved.
         """
-        return '<pre style="color: red; font-weight: bold">{}</pre>'.format(html.escape(text))
+        color = error_color_dark if common.is_dark() else error_color
+        return '<pre style="color: {}; font-weight: bold">{}</pre>'.format(color, html.escape(text))
 
     def set_parsed_error(self, text: str) -> None:
         """
@@ -1318,13 +1365,32 @@ def update(main_window: _UpdateWindow, automatic: bool = False) -> None:
 
 def load_icon(name: str) -> QtGui.QIcon:
     """
-    Loads an icon (as QIcon) from our resources place.
+    Loads an icon (as QIcon) from our resources place. Parts without a color of their own get the text color.
     :param name: Just the name part from the icon file.
     :return: The QIcon.
     """
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'resources', 'icon_' + name + '.png')
-    icon = QtGui.QIcon(path)
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'resources', 'icon_' + name + '.svg')
+    color = QtGui.QGuiApplication.palette().windowText().color().name()
+    svg = common.read_text(path).replace('currentColor', color)  # Qt would always draw currentColor in black
+    icon = QtGui.QIcon()
+    for size in icon_sizes:
+        # the first width and height are those of the whole image
+        sized_svg = re.sub(r'\b(width|height)="24"', rf'\1="{size}"', svg, count=2)
+        pixmap = QtGui.QPixmap()
+        pixmap.loadFromData(sized_svg.encode('utf-8'))
+        icon.addPixmap(pixmap)
     return icon
+
+
+def apply_color_scheme() -> None:
+    """
+    Applies the color scheme from the settings, must be called before any widget or icon is created. The scheme of the
+    system is fixed too, because the highlighting and the icons would not follow a later change.
+    """
+    style_hints = QtGui.QGuiApplication.styleHints()
+    scheme = color_schemes[settings['options.window.color_scheme']] or style_hints.colorScheme()
+    if scheme != QtCore.Qt.ColorScheme.Unknown:
+        style_hints.setColorScheme(scheme)
 
 
 def sanitize_settings(settings: dict[str, Any], root_path: str) -> None:
@@ -1345,6 +1411,7 @@ def sanitize_settings(settings: dict[str, Any], root_path: str) -> None:
     for key, count in (('options.lark.parser', len(lark_parsers)), ('options.lark.lexer', len(lark_lexers)),
                        ('options.lark.ambiguity', len(lark_ambiguities)),
                        ('options.lark.transformed_format', len(transformed_format_names)),
+                       ('options.window.color_scheme', len(color_schemes)),
                        ('options.edit.automatic_save_preference', len(automatic_save_preferences))):
         if not is_int(settings[key]) or not 0 <= settings[key] < count:
             reset(key)
@@ -1417,10 +1484,13 @@ if __name__ == '__main__':
 
     # create app
     app = QtWidgets.QApplication([])
-    app.setWindowIcon(load_icon('app'))
 
     # fix invalid stored values
     sanitize_settings(settings, root_path)
+
+    apply_color_scheme()
+    app.setWindowIcon(load_icon('app'))
+
     # screen got smaller than last time, adapt
     screen_size = app.primaryScreen().size()
     if settings['window.size.width'] > screen_size.width() or settings['window.size.height'] > screen_size.height():

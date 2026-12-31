@@ -20,7 +20,7 @@ For a description of how the project is structured and how it works, see the
 
 ### Getting started
 
-Requires Python 3.11+, Lark 1.x (the `lark` package, not `lark-parser`) and PySide6. Install with
+Requires Python 3.11+, Lark 1.x (the `lark` package, not `lark-parser`) and PySide6 6.8+. Install with
 `pip install -e .` in the project folder and start with `python -m lark_tester.app`. The Lark
 version is shown in the window title. Parser, lexer and other Lark options are in the settings
 window; see the [project overview](documentation/overview.md) for details, the project layout and
@@ -60,6 +60,9 @@ select all (Ctrl+A) are available.
 
 ### Settings
 
+**Color scheme** in the settings selects a light or dark window, or the scheme the system uses at
+start-up. A change takes effect after a restart.
+
 Settings are stored in *settings.json* in the project root; delete it to return to the defaults.
 Saved tabs are reloaded at the next start, and some edit settings only take effect after a restart.
 
@@ -90,4 +93,5 @@ request. Tests run with `pytest` after `pip install -e ".[test]"`.
 
 See [license](LICENSE) file.
 
-Icons made by [Those Icons](https://www.flaticon.com/authors/those-icons) and [Freepik](https://www.flaticon.com/authors/freepik) from [www.flaticon.com](https://www.flaticon.com/)
+Icons from [Lucide](https://lucide.dev) (ISC and MIT License), see
+[Artwork and Licenses](documentation/artwork.md).

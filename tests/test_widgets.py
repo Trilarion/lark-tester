@@ -288,6 +288,7 @@ def test_settings_window_close_stores_values(qapp: QtWidgets.QApplication, setti
     window.automatic_update.setChecked(True)
     window.edit_number_spaces.setValue(2)
     window.edit_automatic_save.setCurrentIndex(1)
+    window.color_scheme_combobox.setCurrentIndex(2)
 
     window.close()
 
@@ -300,6 +301,7 @@ def test_settings_window_close_stores_values(qapp: QtWidgets.QApplication, setti
     assert settings['options.lark.automatic_update'] is True
     assert settings['options.edit.tabs.replacement_spaces'] == 2
     assert settings['options.edit.automatic_save_preference'] == 1
+    assert settings['options.window.color_scheme'] == 2
 
 
 def test_error_html_is_escaped(qapp: QtWidgets.QApplication) -> None:
@@ -314,7 +316,7 @@ def test_sanitize_settings_fixes_invalid_values(tmp_path: Path) -> None:
         'options.lark.parser': 99, 'options.edit.automatic_save_preference': -1, 'options.edit.tabs.replacement_spaces': 0,
         'options.lark.starting_rule': '', 'options.edit.wrap_lines': 'yes', 'content.files': ['a.txt'],
         'grammar.files': 'oops', 'window.splitter.left.size': 'x', 'grammar.active_tab': 17, 'path.current': 5,
-        'options.lark.transformed_format': 2,
+        'options.lark.transformed_format': 2, 'options.window.color_scheme': 3,
     })
 
     app.sanitize_settings(broken, str(tmp_path))
@@ -322,6 +324,7 @@ def test_sanitize_settings_fixes_invalid_values(tmp_path: Path) -> None:
     assert broken['options.lark.parser'] == app.default_settings['options.lark.parser']
     assert broken['options.edit.automatic_save_preference'] == 0
     assert broken['options.lark.transformed_format'] == 0
+    assert broken['options.window.color_scheme'] == 0
     assert broken['options.edit.tabs.replacement_spaces'] == 4
     assert broken['options.lark.starting_rule'] == 'start'
     assert broken['options.edit.wrap_lines'] is True

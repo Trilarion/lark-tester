@@ -14,14 +14,15 @@ readable as plain Markdown).
   parse/transform run (`update()`) and the `__main__` start-up code.
 - `source/lark_tester/common.py` – generic helpers not specific to Lark (text file I/O, `CodeEditor` with line numbers, Python syntax
   highlighter).
-- `source/lark_tester/resources/` – icons (`icon_<name>.png`, loaded via `load_icon(name)`) and their license info.
+- `source/lark_tester/resources/` – icons (`icon_<name>.svg`, loaded and colored via `load_icon(name)`) and their license info,
+  see `documentation/artwork.md`.
 - `examples/` – a JSON grammar, transformer and test content, plus the README screenshot.
 - `tests/` – pytest tests for helpers and application behavior.
 - `settings.json` – created at runtime in the project root, user-specific and git-ignored. Never commit it.
 
 ## Setup and running
 
-- Python **3.11+**, Lark 1.x (`lark` on PyPI, not the old `lark-parser`), PySide6 >= 6.5; see `pyproject.toml`.
+- Python **3.11+**, Lark 1.x (`lark` on PyPI, not the old `lark-parser`), PySide6 >= 6.8; see `pyproject.toml`.
 - Install: `pip install -e .` in the project folder. Run: `python -m lark_tester.app` from the project folder.
   `README.md` and `settings.json` are in the project root; icons are loaded from `source/lark_tester/resources/`.
 - In VS Code, use the **Lark Tester** launch configuration.
@@ -48,5 +49,7 @@ readable as plain Markdown).
 - The transformer text is `exec`-uted in a fresh namespace dict on every run (not the module globals) and must define
   `MyTransformer`; `Transformer`, `Discard` and `v_args` are imported in `source/lark_tester/app.py` to be seeded into that
   namespace and must stay even though they look unused.
+- Colors must be readable in both color schemes: use `common.is_dark()` and give highlighters `styles` and
+  `dark_styles`. The color scheme is fixed at start-up by `apply_color_scheme()`.
 - Stored settings are validated in `sanitize_settings()`; add a check there for every new key that needs one.
 - Keep runtime dependencies minimal (only `lark` and `PySide6`); keep test tools in optional dependency groups.

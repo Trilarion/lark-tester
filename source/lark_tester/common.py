@@ -129,7 +129,8 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
 
     def lineNumberAreaPaintEvent(self, event: QtGui.QPaintEvent) -> None:
         painter = QtGui.QPainter(self.line_number_area)
-        painter.fillRect(event.rect(), QtCore.Qt.GlobalColor.lightGray)
+        background, foreground = ('#3c3c3c', '#c0c0c0') if is_dark() else ('#c0c0c0', '#000000')
+        painter.fillRect(event.rect(), QtGui.QColor(background))
 
         block = self.firstVisibleBlock()
         blockNumber = block.blockNumber()
@@ -138,7 +139,7 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
                 number = str(blockNumber + 1)
-                painter.setPen(QtCore.Qt.GlobalColor.black)
+                painter.setPen(QtGui.QColor(foreground))
                 painter.drawText(0, top, self.line_number_area.width(), self.fontMetrics().height(), QtCore.Qt.AlignmentFlag.AlignRight, number)
 
             block = block.next()
@@ -154,6 +155,14 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
         self.clear()
         self.setPlainText(text)
         self.verticalScrollBar().setSliderPosition(vertical_scroll_position)
+
+
+def is_dark() -> bool:
+    """
+    :return: True if the application has a dark background. Uses the palette, because not every platform reports a
+             color scheme.
+    """
+    return QtGui.QGuiApplication.palette().window().color().lightness() < 128
 
 
 def createTextCharFormat(foreground_color: ColorLike | None = None, background_color: ColorLike | None = None,
@@ -195,6 +204,19 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
         'numbers': createTextCharFormat('mediumblue'),
     }
 
+    # the same on a dark background
+    dark_styles: dict[str, QtGui.QTextCharFormat] = {
+        'keyword': createTextCharFormat('#6cb6ff', style='bold'),
+        'operator': createTextCharFormat('#e0e0e0'),
+        'brace': createTextCharFormat('#e0e0e0'),
+        'defclass': createTextCharFormat('#6cb6ff', style='bold'),
+        'string': createTextCharFormat('#4ec9b0', style='bold'),
+        'string2': createTextCharFormat('#4ec9b0', style='bold'),
+        'comment': createTextCharFormat('#a0a0a0', style='italic'),
+        'self': createTextCharFormat('#d19aff'),
+        'numbers': createTextCharFormat('#6cb6ff'),
+    }
+
     # Python keywords
     keywords: list[str] = [
         'and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue',
@@ -231,28 +253,30 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
         Defines the Basic rules as well as color scheme
         """
         super().__init__(*args, **kwargs)
+        if is_dark():
+            self.styles = self.dark_styles
 
         rules: list[tuple[str, int, QtGui.QTextCharFormat]] = []
 
         # keyword, operator, and brace rules
-        rules += [(r'\b%s\b' % w, 0, PythonHighlighter.styles['keyword']) for w in PythonHighlighter.keywords]
-        rules += [(r'%s' % o, 0, PythonHighlighter.styles['operator']) for o in PythonHighlighter.operators]
-        rules += [(r'%s' % b, 0, PythonHighlighter.styles['brace']) for b in PythonHighlighter.braces]
+        rules += [(r'\b%s\b' % w, 0, self.styles['keyword']) for w in PythonHighlighter.keywords]
+        rules += [(r'%s' % o, 0, self.styles['operator']) for o in PythonHighlighter.operators]
+        rules += [(r'%s' % b, 0, self.styles['brace']) for b in PythonHighlighter.braces]
 
         # all other rules
         rules += [
             # 'self'
-            (r'\bself\b', 0, PythonHighlighter.styles['self']),
+            (r'\bself\b', 0, self.styles['self']),
 
             # 'def' followed by an identifier
-            (r'\bdef\b\s*(\w+)', 1, PythonHighlighter.styles['defclass']),
+            (r'\bdef\b\s*(\w+)', 1, self.styles['defclass']),
             # 'class' followed by an identifier
-            (r'\bclass\b\s*(\w+)', 1, PythonHighlighter.styles['defclass']),
+            (r'\bclass\b\s*(\w+)', 1, self.styles['defclass']),
 
             # Numeric literals
-            (r'\b[+-]?[0-9]+[lL]?\b', 0, PythonHighlighter.styles['numbers']),
-            (r'\b[+-]?0[xX][0-9A-Fa-f]+[lL]?\b', 0, PythonHighlighter.styles['numbers']),
-            (r'\b[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\b', 0, PythonHighlighter.styles['numbers']),
+            (r'\b[+-]?[0-9]+[lL]?\b', 0, self.styles['numbers']),
+            (r'\b[+-]?0[xX][0-9A-Fa-f]+[lL]?\b', 0, self.styles['numbers']),
+            (r'\b[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\b', 0, self.styles['numbers']),
         ]
 
         # strings (also triple-quoted ones) and comments are matched in one pass (leftmost match wins), so that a '#'

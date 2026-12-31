@@ -37,7 +37,8 @@ Because the transformer text is executed as Python code, only run transformers y
 - [source/lark_tester/common.py](../source/lark_tester/common.py) holds helpers that are not
   specific to Lark: text file reading and writing, `CodeEditor` with line numbers and
   `PythonHighlighter`.
-- [source/lark_tester/resources/](../source/lark_tester/resources/) contains the icons.
+- [source/lark_tester/resources/](../source/lark_tester/resources/) contains the icons,
+  see [Artwork and Licenses](artwork.md).
 - [examples/](../examples/) has a JSON grammar, transformer and test content, which are also used
   for the README screenshot.
 - [tests/](../tests/) contains the pytest tests for helpers, widgets, the main window and the
@@ -75,7 +76,7 @@ reopened at the next start.
 
 ## Development
 
-- Python 3.11 or newer, with Lark 1.x and PySide6 6.5 or newer; runtime dependencies are kept
+- Python 3.11 or newer, with Lark 1.x and PySide6 6.8 or newer; runtime dependencies are kept
   minimal and test tools live in the optional `test` group in
   [pyproject.toml](../pyproject.toml).
 - Install with `pip install -e ".[test]"`, run the tests with `pytest` and start the application
