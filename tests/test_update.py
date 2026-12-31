@@ -4,6 +4,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from lark import Token, Tree
 
 from conftest import StubWindow
 from lark_tester import app
@@ -247,3 +248,48 @@ def test_automatic_run_shows_transform_error(settings: dict[str, Any], make_wind
     assert window.parsed
     assert window.transformed_error.startswith('NameError')
     assert not window.outdated
+
+
+@pytest.mark.parametrize(
+    ('result', 'expected'),
+    [
+        (['1', 1, None], "['1', 1, None]"),
+        ([], '[]'),
+        ((1,), '(1,)'),
+        ({'z': ['x' * 40], 'a': ['y' * 40]}, "{'z': ['" + 'x' * 40 + "'],\n 'a': ['" + 'y' * 40 + "']}"),
+        ('line 1\nline 2', 'line 1\nline 2'),
+        (Token('WORD', 'hi'), 'hi'),
+        ([Token('WORD', 'hi')], "[Token('WORD', 'hi')]"),
+        (Tree('start', [Tree('pair', [Token('WORD', 'hi')])]), 'start\n  pair\thi\n'),
+        (42, '42'),
+    ],
+)
+def test_python_structure_format(result: object, expected: str) -> None:
+    assert app.format_transformed(result, structured=True) == expected
+
+
+def test_transformed_format_option(settings: dict[str, Any], make_window: Factory) -> None:
+    window = make_window('start: "a"', 'a', 'class MyTransformer(Transformer):\n    start = lambda self, _: ["1", 1]\n')
+
+    app.update(window)
+    assert window.transformed == '1\n1'
+
+    settings['options.lark.transformed_format'] = 1
+    app.update(window)
+    assert window.transformed == "['1', 1]"
+
+
+@pytest.mark.parametrize('transformed_format', [0, 1])
+def test_failing_repr_is_a_transform_error(
+    settings: dict[str, Any], make_window: Factory, transformed_format: int
+) -> None:
+    settings['options.lark.transformed_format'] = transformed_format
+    transformer = (
+        'class Broken:\n    def __repr__(self):\n        raise ValueError("boom")\n'
+        'class MyTransformer(Transformer):\n    start = lambda self, _: Broken()\n'
+    )
+    window = make_window('start: "a"', 'a', transformer)
+
+    app.update(window)
+
+    assert window.transformed_error == 'ValueError: boom'

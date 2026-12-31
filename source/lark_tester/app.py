@@ -12,6 +12,7 @@ import traceback
 from collections.abc import Callable
 from functools import partial
 import json
+import pprint
 from types import TracebackType
 from typing import Any, Literal, Protocol, TypeAlias
 import lark
@@ -27,6 +28,8 @@ lark_lexer_names = ('Auto (contextual for LALR, dynamic for Earley)', 'Basic (LA
                     'Dynamic (Earley only)', 'Dynamic complete (Earley only)')
 lark_ambiguities = ('resolve', 'explicit')  # only used by the Earley parser
 lark_ambiguity_names = ('Resolve (choose one derivation)', 'Explicit (show all derivations as _ambig nodes)')
+transformed_format_names = ('Simple (one line per item)', 'Python structure (indented)')
+transformed_width = 80  # line width of the Python structure format
 minimal_window_size = (1200, 800)
 number_tabs = 4
 automatic_update_delay = 700  # ms without further changes before an automatic run
@@ -52,6 +55,7 @@ default_settings: dict[str, Any] = {
     'options.lark.propagate_positions': False,
     'options.lark.tree_view': False,
     'options.lark.highlight_output': True,
+    'options.lark.transformed_format': 0,
     'options.lark.automatic_update': False,
     'window.size.width': minimal_window_size[0],
     'window.size.height': minimal_window_size[1],
@@ -316,6 +320,11 @@ class SettingsWindow(QtWidgets.QWidget):
         self.highlight_output.setChecked(settings['options.lark.highlight_output'])
         self.highlight_output.setToolTip('Color rules and tokens in the text view on the next parse.')
 
+        self.transformed_format_combobox = QtWidgets.QComboBox(self)
+        self.transformed_format_combobox.addItems(transformed_format_names)
+        self.transformed_format_combobox.setCurrentIndex(settings['options.lark.transformed_format'])
+        self.transformed_format_combobox.setToolTip('Format of the transformed output on the next run.')
+
         self.automatic_update = QtWidgets.QCheckBox()
         self.automatic_update.setChecked(settings['options.lark.automatic_update'])
         self.automatic_update.setToolTip('Run shortly after changes of the grammar or test content. '
@@ -330,6 +339,7 @@ class SettingsWindow(QtWidgets.QWidget):
         l.addRow('Propagate positions', self.lark_propagate_positions)
         l.addRow('Collapsible parse tree', self.show_tree_view)
         l.addRow('Highlight parse output', self.highlight_output)
+        l.addRow('Transformed output', self.transformed_format_combobox)
         l.addRow('Parse automatically after changes', self.automatic_update)
 
         # edits group box
@@ -378,6 +388,7 @@ class SettingsWindow(QtWidgets.QWidget):
         settings['options.lark.propagate_positions'] = self.lark_propagate_positions.isChecked()
         settings['options.lark.tree_view'] = self.show_tree_view.isChecked()
         settings['options.lark.highlight_output'] = self.highlight_output.isChecked()
+        settings['options.lark.transformed_format'] = self.transformed_format_combobox.currentIndex()
         settings['options.lark.automatic_update'] = self.automatic_update.isChecked()
         settings['options.edit.tabs.replace'] = self.edit_replace_tabs.isChecked()
         settings['options.edit.tabs.replacement_spaces'] = self.edit_number_spaces.value()
@@ -1226,6 +1237,25 @@ class _UpdateWindow(Protocol):
     def show_message(self, text: str) -> None: ...
 
 
+def format_transformed(result: object, structured: bool) -> str:
+    """
+    Text of a transformer result, which can be any Python object.
+    :param structured: True for an indented Python representation, in which e.g. '1' and 1 differ. A result that is a
+                       string (or token) stays plain text and a tree is printed like the parsed tree.
+    """
+    if structured:
+        if isinstance(result, str):
+            return str(result)
+        if isinstance(result, lark.Tree):
+            return result.pretty()
+        return pprint.pformat(result, width=transformed_width, sort_dicts=False)
+    if isinstance(result, (list, tuple)):
+        return '\n'.join(str(x) for x in result)
+    if isinstance(result, dict):
+        return '\n'.join('{}: {}'.format(k, v) for k, v in result.items())
+    return str(result)
+
+
 def update(main_window: _UpdateWindow, automatic: bool = False) -> None:
     """
     One complete Lark run.
@@ -1278,12 +1308,8 @@ def update(main_window: _UpdateWindow, automatic: bool = False) -> None:
         if 'MyTransformer' not in namespace:
             raise NameError("the transformer code must define a class 'MyTransformer'")
         transformed_object = namespace['MyTransformer']().transform(parsed_tree)
-        if isinstance(transformed_object, (list, tuple)):
-            main_window.set_transformed('\n'.join((str(x) for x in transformed_object)))
-        elif isinstance(transformed_object, dict):
-            main_window.set_transformed('\n'.join(('{}: {}'.format(k, v) for k, v in transformed_object.items())))
-        else:
-            main_window.set_transformed(str(transformed_object))
+        structured = settings['options.lark.transformed_format'] == 1
+        main_window.set_transformed(format_transformed(transformed_object, structured))
     except Exception as e:
         main_window.set_transformed_error('{}: {}'.format(type(e).__name__, e))
         # main_window.set_transformed_error(traceback.format_exc())
@@ -1318,6 +1344,7 @@ def sanitize_settings(settings: dict[str, Any], root_path: str) -> None:
     # selection indices must be valid (e.g. the removed CYK parser or a changed list order)
     for key, count in (('options.lark.parser', len(lark_parsers)), ('options.lark.lexer', len(lark_lexers)),
                        ('options.lark.ambiguity', len(lark_ambiguities)),
+                       ('options.lark.transformed_format', len(transformed_format_names)),
                        ('options.edit.automatic_save_preference', len(automatic_save_preferences))):
         if not is_int(settings[key]) or not 0 <= settings[key] < count:
             reset(key)

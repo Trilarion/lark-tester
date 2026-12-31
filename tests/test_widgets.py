@@ -284,6 +284,7 @@ def test_settings_window_close_stores_values(qapp: QtWidgets.QApplication, setti
     window.lark_start_rule_edit.setText('')  # empty rule must not overwrite the stored one
     window.lark_propagate_positions.setChecked(True)
     window.highlight_output.setChecked(False)
+    window.transformed_format_combobox.setCurrentIndex(1)
     window.automatic_update.setChecked(True)
     window.edit_number_spaces.setValue(2)
     window.edit_automatic_save.setCurrentIndex(1)
@@ -295,6 +296,7 @@ def test_settings_window_close_stores_values(qapp: QtWidgets.QApplication, setti
     assert settings['options.lark.starting_rule'] == 'start'
     assert settings['options.lark.propagate_positions'] is True
     assert settings['options.lark.highlight_output'] is False
+    assert settings['options.lark.transformed_format'] == 1
     assert settings['options.lark.automatic_update'] is True
     assert settings['options.edit.tabs.replacement_spaces'] == 2
     assert settings['options.edit.automatic_save_preference'] == 1
@@ -312,12 +314,14 @@ def test_sanitize_settings_fixes_invalid_values(tmp_path: Path) -> None:
         'options.lark.parser': 99, 'options.edit.automatic_save_preference': -1, 'options.edit.tabs.replacement_spaces': 0,
         'options.lark.starting_rule': '', 'options.edit.wrap_lines': 'yes', 'content.files': ['a.txt'],
         'grammar.files': 'oops', 'window.splitter.left.size': 'x', 'grammar.active_tab': 17, 'path.current': 5,
+        'options.lark.transformed_format': 2,
     })
 
     app.sanitize_settings(broken, str(tmp_path))
 
     assert broken['options.lark.parser'] == app.default_settings['options.lark.parser']
     assert broken['options.edit.automatic_save_preference'] == 0
+    assert broken['options.lark.transformed_format'] == 0
     assert broken['options.edit.tabs.replacement_spaces'] == 4
     assert broken['options.lark.starting_rule'] == 'start'
     assert broken['options.edit.wrap_lines'] is True

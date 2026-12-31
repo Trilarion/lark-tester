@@ -70,6 +70,11 @@ branches are collapsed. Clear the setting and press F5 to return to the searchab
 The text view colors rule names, token values and missing optional values (`None`) differently. Clear
 **Highlight parse output** in the Lark settings and press F5 to show it in plain text.
 
+**Transformed output** in the Lark settings selects the format of the transformer result. *Simple*
+prints one line per item of a list or dictionary. *Python structure* indents nested results and shows
+quotes and brackets, so that for example `'1'` and `1` can be told apart. A result that is a single
+string is always shown as plain text.
+
 Enable **Parse automatically after changes** in the Lark settings to run shortly after you stop
 editing the grammar or test content, or after switching their tabs. If parsing fails, the previous
 output stays and the status bar shows "Output outdated"; press F5 to see the full error. Changes of
