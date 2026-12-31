@@ -63,7 +63,8 @@ The settings window (Lark group) offers:
 The window is split into columns. The editable areas are the grammar, transformer and test content
 tabs (four tabs each, selectable with Ctrl+1 to Ctrl+4). Next to them are the read-only parsed and
 transformed outputs, plus a message line. Each editable tab can be loaded from and saved to a
-file, and unsaved changes are handled according to the save preference in the settings.
+file. A star marks tabs with unsaved changes, which are handled according to the save preference in
+the settings when closing.
 
 ## Settings
 

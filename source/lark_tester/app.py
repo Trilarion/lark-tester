@@ -128,6 +128,9 @@ class TextEdit(common.CodeEditor):
     The mode is one of ('grammar', 'transformer', 'content') and influences the file filter.
     """
 
+    #: signal, there are unsaved modifications (True) or not anymore (False)
+    modified_changed = QtCore.Signal(bool)
+
     def __init__(self, mode: EditMode, tooltip_changer: Callable[[str | None], object]) -> None:
         """
         Initializes the widget. Sets the mode.
@@ -141,6 +144,8 @@ class TextEdit(common.CodeEditor):
         self.newline: str | None = None  # line ending of the file, None for the default of the system
         self.unavailable_file: str | None = None  # file of the last session that could not be loaded
         self.read_content = ''
+        self._last_modified = False  # last emitted state
+        self.textChanged.connect(self._check_modified)
         if self.mode == 'grammar':
             self.file_filter = "Lark grammar (*.lark);;All files (*.*)"
         elif self.mode == 'transformer':
@@ -257,12 +262,12 @@ class TextEdit(common.CodeEditor):
             content = '// grammar\n\nstart:'
         else:
             content = ''
+        self.read_content = content
         self.setPlainText(content)
         self.file = None
         self.newline = None
         self.unavailable_file = None
         self.tooltip_changer(self.file)
-        self.read_content = content
 
     def load(self, file: str | None = None) -> None:
         """
@@ -320,16 +325,17 @@ class TextEdit(common.CodeEditor):
         """
         return self.file or self.unavailable_file
 
-    def save(self) -> bool:
+    def save(self, ask_name: bool = False) -> bool:
         """
         Saves the content to file (either specified before or asks for a name.).
+        :param ask_name: Always ask for a name. The new file becomes the file of this edit.
         :return: True if the content was saved, False if cancelled or writing failed.
         """
-        if self.file:
+        if self.file and not ask_name:
             file = self.file
         else:
             # show file save dialog
-            file, _ = QtWidgets.QFileDialog.getSaveFileName(self, 'Save File', settings['path.current'], self.file_filter)
+            file, _ = QtWidgets.QFileDialog.getSaveFileName(self, 'Save File', self.file or settings['path.current'], self.file_filter)
 
         #  if the open save dialog was canceled or no file is given, do nothing
         if not file:
@@ -347,6 +353,7 @@ class TextEdit(common.CodeEditor):
         self.unavailable_file = None
         self.tooltip_changer(self.file)
         self.read_content = content
+        self._check_modified()
         return True
 
     def is_modified(self) -> bool:
@@ -354,6 +361,15 @@ class TextEdit(common.CodeEditor):
         :return: True if the content has been modified since the last load/save operation.
         """
         return self.read_content != self.toPlainText()
+
+    def _check_modified(self) -> None:
+        """
+        Emits modified_changed if the state is not the last emitted one.
+        """
+        modified = self.is_modified()
+        if modified != self._last_modified:
+            self._last_modified = modified
+            self.modified_changed.emit(modified)
 
 
 class TabWidget(QtWidgets.QTabWidget):
@@ -384,6 +400,9 @@ class SettingsWindow(QtWidgets.QWidget):
 
     #: signal, the settings have been updated (when the window is closed)
     changed = QtCore.Signal()
+
+    #: signal, at least one of the Lark options has another value (emitted after changed)
+    lark_changed = QtCore.Signal()
 
     def __init__(self, parent: QtWidgets.QWidget) -> None:
         """
@@ -437,7 +456,7 @@ class SettingsWindow(QtWidgets.QWidget):
 
         self.automatic_update = QtWidgets.QCheckBox()
         self.automatic_update.setChecked(settings['options.lark.automatic_update'])
-        self.automatic_update.setToolTip('Run shortly after changes of the grammar or test content. '
+        self.automatic_update.setToolTip('Run shortly after changes of the grammar, test content or Lark settings. '
                                          'Changes of the transformer still need F5.')
 
         l = QtWidgets.QFormLayout(lark_groupbox)
@@ -499,6 +518,8 @@ class SettingsWindow(QtWidgets.QWidget):
         Need to save the state of the dialog in the settings when closed.
         """
 
+        previous = dict(settings)
+
         # update settings
         settings['options.lark.parser'] = self.lark_parser_combobox.currentIndex()
         settings['options.lark.lexer'] = self.lark_lexer_combobox.currentIndex()
@@ -519,6 +540,8 @@ class SettingsWindow(QtWidgets.QWidget):
         settings['options.edit.automatic_save_preference'] = self.edit_automatic_save.currentIndex()
         settings['options.window.color_scheme'] = self.color_scheme_combobox.currentIndex()
         self.changed.emit()
+        if any(settings[key] != previous[key] for key in settings if key.startswith('options.lark.')):
+            self.lark_changed.emit()
 
 
 class LarkHighlighter(QtGui.QSyntaxHighlighter):
@@ -671,8 +694,12 @@ class SearchWidget(QtWidgets.QWidget):
         self.button_next.setFixedWidth(24)
         self.button_next.pressed.connect(self.next_action)
 
+        # position and number of matches
+        self.count_label = QtWidgets.QLabel('')
+
         # internal parameters
         self.target: TextEdit | TextDisplay | None = None
+        self.current: int | None = None  # index of the current match in all_extra_selections
         self.all_extra_selections: list[QtWidgets.QTextEdit.ExtraSelection] = []
         self.current_extra_selection: list[QtWidgets.QTextEdit.ExtraSelection] = []
 
@@ -682,6 +709,7 @@ class SearchWidget(QtWidgets.QWidget):
         layout.addWidget(self.edit)
         layout.addWidget(self.button_previous)
         layout.addWidget(self.button_next)
+        layout.addWidget(self.count_label)
         layout.addStretch()
 
         # formats for highlighting all search results and the next search result
@@ -694,7 +722,7 @@ class SearchWidget(QtWidgets.QWidget):
 
     def start_search(self, target: TextEdit | TextDisplay) -> None:
         """
-        Initializes itself with a new target and makes itself visible.
+        Initializes itself with a new target. Text selected there (within a single line) is the initial search text.
         :param target: A derivative of QPlainTextEdit/QTextEdit
         """
         # update target and connect
@@ -702,8 +730,11 @@ class SearchWidget(QtWidgets.QWidget):
         self.target.textChanged.connect(self.update_search)
         # update display
         self.label.setText('Search in ({})'.format(target.mode))
-        self.edit.setText('')
+        selected_text = target.textCursor().selectedText()
+        self.edit.setText('' if '\u2029' in selected_text else selected_text)  # Qt's paragraph separator
+        self.edit.selectAll()
         self.edit.setFocus()
+        self.update()
 
     def update_search(self) -> None:
         """
@@ -713,6 +744,7 @@ class SearchWidget(QtWidgets.QWidget):
             return
         search_text = self.edit.text()
 
+        self.current = None
         self.all_extra_selections = []
         self.current_extra_selection = []
 
@@ -735,37 +767,32 @@ class SearchWidget(QtWidgets.QWidget):
 
     def update_current(self, mode: Literal['forward', 'backward']) -> None:
         """
-        Updates the current selection.
+        Goes to the next or previous match, continues at the other end if there is none.
         :param mode: 'forward' or 'backward'
         """
-        if self.target is None:
+        if self.target is None or not self.all_extra_selections:
             return
-        search_text = self.edit.text()
+        matches: list[QtGui.QTextCursor] = [x.cursor for x in self.all_extra_selections]  # type: ignore[attr-defined]
+        cursor = self.target.textCursor()
 
-        self.current_extra_selection = []
+        if self.current is not None and cursor.position() == matches[self.current].selectionEnd():
+            index = self.current + (1 if mode == 'forward' else -1)
+        elif mode == 'forward':
+            # first match behind the cursor
+            index = sum(x.selectionStart() < cursor.selectionEnd() for x in matches)
+        else:
+            # last match in front of the cursor
+            index = sum(x.selectionEnd() <= cursor.selectionStart() for x in matches) - 1
+        self.current = index % len(matches)
 
-        if search_text:
+        extra_selection = QtWidgets.QTextEdit.ExtraSelection()
+        extra_selection.cursor = matches[self.current]  # type: ignore[attr-defined]  # missing in the PySide6 stubs
+        extra_selection.format = self.fmt_current  # type: ignore[attr-defined]
+        self.current_extra_selection = [extra_selection]
 
-            cursor = self.target.textCursor()
-            document = self.target.document()
-            if mode == 'forward':
-                cursor = document.find(search_text, cursor)
-            else:
-                cursor = document.find(search_text, cursor, QtGui.QTextDocument.FindFlag.FindBackward)
-
-            if cursor.position() != -1:
-
-                extra_selection = QtWidgets.QTextEdit.ExtraSelection()
-                extra_selection.cursor = cursor  # type: ignore[attr-defined]  # missing in the PySide6 stubs
-                extra_selection.format = self.fmt_current  # type: ignore[attr-defined]
-                self.current_extra_selection = [extra_selection]
-
-                if mode == 'forward':
-                    cursor.clearSelection()
-                else:
-                    cursor.setPosition(cursor.anchor())
-                self.target.setTextCursor(cursor)
-
+        # the cursor moves to the end of the match without selecting it, which would hide the highlighting
+        cursor.setPosition(matches[self.current].selectionEnd())
+        self.target.setTextCursor(cursor)
         self.update()
 
     def previous_action(self) -> None:
@@ -782,28 +809,24 @@ class SearchWidget(QtWidgets.QWidget):
 
     def update(self) -> None:  # type: ignore[override]
         """
-        Sets the updated selections on the target, tests if previous/next buttons should be enabled or disabled.
+        Sets the updated selections on the target, shows the number of matches and enables the previous/next buttons if
+        there are any.
         """
         if self.target is None:
             return
         self.target.setExtraSelections(self.all_extra_selections + self.current_extra_selection)
 
-        # determine if search forward, backward is possible
-        previous_search_possible = False
-        next_search_possible = False
-        search_text = self.edit.text()
-        if search_text:
-            document = self.target.document()
-            cursor = self.target.textCursor()
-            cursor = document.find(search_text, cursor)
-            next_search_possible = cursor.position() != -1
-            cursor = self.target.textCursor()
-            cursor = document.find(search_text, cursor, QtGui.QTextDocument.FindFlag.FindBackward)
-            previous_search_possible = cursor.position() != -1
-
-        # enable/disable buttons
-        self.button_previous.setEnabled(previous_search_possible)
-        self.button_next.setEnabled(next_search_possible)
+        count = len(self.all_extra_selections)
+        self.button_previous.setEnabled(count > 0)
+        self.button_next.setEnabled(count > 0)
+        if not self.edit.text():
+            self.count_label.setText('')
+        elif count == 0:
+            self.count_label.setText('No matches')
+        elif self.current is None:
+            self.count_label.setText('1 match' if count == 1 else f'{count} matches')
+        else:
+            self.count_label.setText(f'{self.current + 1} of {count}')
 
     def reset_and_hide(self) -> None:
         """
@@ -819,10 +842,14 @@ class SearchWidget(QtWidgets.QWidget):
 
     def keyPressEvent(self, e: QtGui.QKeyEvent) -> None:
         """
-        Whenever the escape key is pressed, we want to hide the search widget and abandon the search.
+        Whenever the escape key is pressed, we want to hide the search widget and abandon the search. Enter and
+        Shift+Enter go to the next and previous match.
         """
         if e.key() == QtCore.Qt.Key.Key_Escape:
             self.reset_and_hide()
+        elif e.key() in (QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter):
+            backward = bool(e.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier)
+            self.update_current('backward' if backward else 'forward')
         else:
             super().keyPressEvent(e)
 
@@ -849,7 +876,7 @@ class MainWindow(QtWidgets.QWidget):
     #: signal, update button has been pressed
     update = QtCore.Signal()  # type: ignore[assignment]  # intentionally shadows QWidget.update
 
-    #: signal, the grammar or test content has changed and an automatic run is due
+    #: signal, the grammar, test content or a Lark option has changed and an automatic run is due
     automatic_update = QtCore.Signal()
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -863,92 +890,22 @@ class MainWindow(QtWidgets.QWidget):
         self.resize(settings['window.size.width'], settings['window.size.height'])
         self.setWindowTitle('Lark Tester (Lark {})'.format(lark.__version__))
 
-        # use a fixed size font
-        font = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
-        font_metrics = QtGui.QFontMetrics(font)
-        tabstopwidth = 4 * font_metrics.horizontalAdvance(' ')
-
-        # options that are used multiple times
-        wrap_lines = settings['options.edit.wrap_lines']
-
-        # grammar tabs
-        grammar_groupbox = QtWidgets.QGroupBox('Grammar')
-        self.grammar_tabs = TabWidget()
-        self.grammars: list[TextEdit] = []
-        self.grammar_highlighters: list[LarkHighlighter] = []
-        files = settings['grammar.files']
-        for i in range(number_tabs):
-            tooltip_changer = partial(self.grammar_tabs.setTabToolTip, i)
-            edit = TextEdit('grammar', tooltip_changer)
-            edit.setFont(font)
-            edit.setTabStopDistance(tabstopwidth)
-            if not wrap_lines:
-                edit.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
-            self.grammar_tabs.addTab(edit, '{}'.format(i+1))
-            self.grammars.append(edit)
-            self.grammar_highlighters.append(LarkHighlighter(edit.document()))
-            if files[i]:
-                edit.load(files[i])
-        self.grammar_tabs.setCurrentIndex(settings['grammar.active_tab'])
-        l = QtWidgets.QVBoxLayout()
-        l.addWidget(self.grammar_tabs)
-        grammar_groupbox.setLayout(l)
-
-        # transformer tabs
-        transformer_groupbox = QtWidgets.QGroupBox('Transformer')
-        self.transformer_tabs = TabWidget()
-        self.transformers: list[TextEdit] = []
-        self.transformer_highlighters: list[common.PythonHighlighter] = []
-        files = settings['transformer.files']
-        for i in range(number_tabs):
-            tooltip_changer = partial(self.transformer_tabs.setTabToolTip, i)
-            edit = TextEdit('transformer', tooltip_changer)
-            edit.setFont(font)
-            edit.setTabStopDistance(tabstopwidth)
-            if not wrap_lines:
-                edit.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
-            self.transformer_tabs.addTab(edit, '{}'.format(i+1))
-            self.transformers.append(edit)
-            self.transformer_highlighters.append(common.PythonHighlighter(edit.document()))
-            if files[i]:
-                edit.load(files[i])
-        self.transformer_tabs.setCurrentIndex(settings['transformer.active_tab'])
-        l = QtWidgets.QVBoxLayout()
-        l.addWidget(self.transformer_tabs)
-        transformer_groupbox.setLayout(l)
-
-        # test content tabs
-        content_groupbox = QtWidgets.QGroupBox('Test content')
-        self.content_tabs = TabWidget()
-        self.contents: list[TextEdit] = []
-        files = settings['content.files']
-        for i in range(number_tabs):
-            tooltip_changer = partial(self.content_tabs.setTabToolTip, i)
-            edit = TextEdit('content', tooltip_changer)
-            edit.setFont(font)
-            edit.setTabStopDistance(tabstopwidth)
-            if not wrap_lines:
-                edit.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
-            self.content_tabs.addTab(edit, '{}'.format(i+1))
-            self.contents.append(edit)
-            if files[i]:
-                edit.load(files[i])
-        self.content_tabs.setCurrentIndex(settings['content.active_tab'])
-        l = QtWidgets.QVBoxLayout()
-        l.addWidget(self.content_tabs)
-        content_groupbox.setLayout(l)
+        # editable tabs
+        self._highlighters: list[QtGui.QSyntaxHighlighter] = []  # keeps them alive
+        grammar_groupbox, self.grammar_tabs, self.grammars = self._create_tabs('grammar', 'Grammar', LarkHighlighter)
+        transformer_groupbox, self.transformer_tabs, self.transformers = self._create_tabs(
+            'transformer', 'Transformer', common.PythonHighlighter)
+        content_groupbox, self.content_tabs, self.contents = self._create_tabs('content', 'Test content')
 
         # parsed tree output
         parsed_groupbox = QtWidgets.QGroupBox('Parsed Tree')
         self.parsed = TextDisplay('parsed')
         self.parsed.setReadOnly(True)
         self.parsed.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse | QtCore.Qt.TextInteractionFlag.TextSelectableByKeyboard)
-        self.parsed.setFont(font)
-        if not wrap_lines:
-            self.parsed.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
+        self._set_up_editor(self.parsed)
         self.parsed_highlighter = ParseHighlighter(self.parsed.document())
         self.parsed_tree = QtWidgets.QTreeView()
-        self.parsed_tree.setFont(font)
+        self.parsed_tree.setFont(self.parsed.font())
         self.parsed_tree.setHeaderHidden(True)
         self.parsed_tree.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.parsed_model = QtGui.QStandardItemModel(self.parsed_tree)
@@ -967,9 +924,7 @@ class MainWindow(QtWidgets.QWidget):
         self.transformed = TextDisplay('transformed')
         self.transformed.setReadOnly(True)
         self.transformed.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse | QtCore.Qt.TextInteractionFlag.TextSelectableByKeyboard)
-        self.transformed.setFont(font)
-        if not wrap_lines:
-            self.transformed.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
+        self._set_up_editor(self.transformed)
         l = QtWidgets.QVBoxLayout()
         l.addWidget(self.transformed)
         transformed_groupbox.setLayout(l)
@@ -1026,6 +981,18 @@ class MainWindow(QtWidgets.QWidget):
         action.triggered.connect(self.save_action)
         toolbar.addAction(action)
 
+        # save as action, in a menu of the save button
+        save_button = toolbar.widgetForAction(action)
+        assert isinstance(save_button, QtWidgets.QToolButton)
+        action = QtGui.QAction('Save as...', self)
+        action.setShortcut(QtGui.QKeySequence('Ctrl+Shift+S'))
+        action.triggered.connect(self.save_as_action)
+        self.addAction(action)  # the shortcut does not work if the action is only in the menu
+        menu = QtWidgets.QMenu(save_button)
+        menu.addAction(action)
+        save_button.setMenu(menu)
+        save_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+
         # search action
         action = QtGui.QAction(load_icon('search'), 'Search (Ctrl + F)', self)
         action.setShortcut(QtGui.QKeySequence('Ctrl+F'))
@@ -1053,6 +1020,8 @@ class MainWindow(QtWidgets.QWidget):
         self.position_button.setToolTip('Go to line and column (Ctrl+G)')
         self.position_button.clicked.connect(self.go_to_position)
         QtGui.QShortcut(QtGui.QKeySequence('Ctrl+G'), self).activated.connect(self.go_to_position)
+        QtGui.QShortcut(QtGui.QKeySequence('F3'), self).activated.connect(self.search_next)
+        QtGui.QShortcut(QtGui.QKeySequence('Shift+F3'), self).activated.connect(self.search_previous)
         self.note_label = QtWidgets.QLabel()
         self.statusbar.addPermanentWidget(self.note_label)
         self.statusbar.addPermanentWidget(self.position_button)
@@ -1105,6 +1074,48 @@ class MainWindow(QtWidgets.QWidget):
             edit.textChanged.connect(self._update_note)
         self.transformer_tabs.currentChanged.connect(self._update_note)
         self.settings_window.changed.connect(self._update_note)
+        self.settings_window.lark_changed.connect(self._schedule_automatic_update)
+
+    @staticmethod
+    def _set_up_editor(editor: common.CodeEditor) -> None:
+        """
+        Sets the font (fixed size), the tab width and the line wrapping.
+        """
+        font = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
+        editor.setFont(font)
+        editor.setTabStopDistance(4 * QtGui.QFontMetrics(font).horizontalAdvance(' '))
+        if not settings['options.edit.wrap_lines']:
+            editor.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
+
+    def _create_tabs(self, mode: EditMode, title: str, highlighter: type[QtGui.QSyntaxHighlighter] | None = None
+                     ) -> tuple[QtWidgets.QGroupBox, TabWidget, list[TextEdit]]:
+        """
+        Creates a group box with the tabs of one mode and loads the files of the last session.
+        """
+        tabs = TabWidget()
+        edits: list[TextEdit] = []
+        for i, file in enumerate(settings[f'{mode}.files']):
+            edit = TextEdit(mode, partial(tabs.setTabToolTip, i))
+            self._set_up_editor(edit)
+            tabs.addTab(edit, str(i + 1))
+            edit.modified_changed.connect(partial(self._mark_modified, tabs, i))
+            edits.append(edit)
+            if highlighter:
+                self._highlighters.append(highlighter(edit.document()))
+            if file:
+                edit.load(file)
+        tabs.setCurrentIndex(settings[f'{mode}.active_tab'])
+        groupbox = QtWidgets.QGroupBox(title)
+        layout = QtWidgets.QVBoxLayout(groupbox)
+        layout.addWidget(tabs)
+        return groupbox, tabs, edits
+
+    @staticmethod
+    def _mark_modified(tabs: TabWidget, index: int, modified: bool) -> None:
+        """
+        Marks a tab with unsaved modifications by a star.
+        """
+        tabs.setTabText(index, f'{index + 1}*' if modified else str(index + 1))
 
     def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
         """
@@ -1135,7 +1146,7 @@ class MainWindow(QtWidgets.QWidget):
 
     def _schedule_automatic_update(self, _index: int = 0) -> None:
         """
-        The grammar or test content has changed, run after a short time without further changes (if enabled).
+        The grammar, test content or a Lark option has changed, run after a short time without further changes (if enabled).
         """
         if settings['options.lark.automatic_update']:
             self.automatic_update_timer.start()
@@ -1323,6 +1334,30 @@ class MainWindow(QtWidgets.QWidget):
             focus.save()
         else:
             self.show_message('Cannot save content here.')
+
+    def save_as_action(self) -> None:
+        """
+        Save the focused editor under a new name. The outputs have no file of their own, saving always asks for a name.
+        """
+        focus = self.focusWidget()
+        if isinstance(focus, TextEdit):
+            focus.save(ask_name=True)
+        else:
+            self.save_action()
+
+    def search_next(self) -> None:
+        """
+        Goes to the next match, if the search area is visible.
+        """
+        if self.search_area.isVisible():
+            self.search_area.next_action()
+
+    def search_previous(self) -> None:
+        """
+        Goes to the previous match, if the search area is visible.
+        """
+        if self.search_area.isVisible():
+            self.search_area.previous_action()
 
     def search_action(self) -> None:
         """

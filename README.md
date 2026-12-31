@@ -47,15 +47,23 @@ The status bar shows the cursor's line and column in the active editor or output
 Click the position or press Ctrl+G and enter `12:5` to jump to line 12, column 5. Enter just `12`
 to go to the start of that line. Wrapped lines keep their original line and column numbers. The collapsible parse tree has no text cursor, so it shows "Tree view" instead.
 
+### Unsaved changes
+
+A star after the number of a tab (`1*`) marks unsaved changes. To create a variant of a file, save it
+under a new name with Ctrl+Shift+S; the tab then belongs to the new file.
+
 ### Keyboard shortcuts
 
 - F1 : Shows help window
 - F5 : Executes a parse and transform the content with Lark run
-- Ctrl+F : Toggles search area
+- Ctrl+F : Toggles search area, starts with the selected text
+- Enter / Shift+Enter in the search area, F3 / Shift+F3 anywhere : Next/previous match, continues at
+  the other end
 - Ctrl+G goes to a line or `line:column` in the active text pane
 - Ctrl+L : Loads from file in actual tab window
 - Ctrl+N : Creates new/empty content in actual tab window
 - Ctrl+S : Saves actual tab window content to file
+- Ctrl+Shift+S : Saves actual tab window content under a new name (also in the menu of the save button)
 - Ctrl+(1,2,..) : Selects a specific tab in the grammar/transformer/content areas
 - Tab / Shift+Tab : Indents/unindents the selected lines in the grammar and transformer areas
 
@@ -86,7 +94,7 @@ quotes and brackets, so that for example `'1'` and `1` can be told apart. A resu
 string is always shown as plain text.
 
 Enable **Parse automatically after changes** in the Lark settings to run shortly after you stop
-editing the grammar or test content, or after switching their tabs. If parsing fails, the previous
+editing the grammar or test content, after switching their tabs or after changing Lark settings. If parsing fails, the previous
 output stays and the status bar shows "Output outdated"; press F5 to see the full error. Changes of
 the transformer are never executed automatically: press F5 to apply them. Until then, automatic runs
 use the transformer of the last F5 run (or of the start-up run).

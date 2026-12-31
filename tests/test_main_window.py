@@ -477,3 +477,94 @@ def test_unavailable_files_are_reported_and_kept(
     assert stored['grammar.files'] == [missing, None, None, None]
     assert stored['content.files'] == [str(unreadable), None, None, None]
     window.deleteLater()
+
+
+def test_modified_tabs_are_marked(
+    qapp: QtWidgets.QApplication, isolated_app_globals: Path, settings: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = isolated_app_globals / 'a.lark'
+    file.write_text('start: "a"', encoding='utf-8')
+    settings['grammar.files'] = [str(file), None, None, None]
+    window = MainWindow()
+    tabs, edit = window.grammar_tabs, window.grammars[0]
+    assert tabs.tabText(0) == '1'
+
+    edit.insertPlainText('x')
+    assert tabs.tabText(0) == '1*'
+    assert tabs.tabText(1) == '2'
+    edit.undo()
+    assert tabs.tabText(0) == '1'
+
+    edit.insertPlainText('x')
+    assert edit.save()
+    assert tabs.tabText(0) == '1'
+
+    edit.insertPlainText('x')
+    monkeypatch.setattr(edit, 'confirm_discard', lambda: True)
+    edit.new()
+    assert tabs.tabText(0) == '1'
+    window.transformers[3].new()
+    assert window.transformer_tabs.tabText(3) == '4'
+    window.deleteLater()
+
+
+def test_save_as_and_search_shortcuts(
+    qapp: QtWidgets.QApplication, isolated_app_globals: Path, settings: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = MainWindow()
+    window.show()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)  # shortcuts only work in the active window
+    edit = window.contents[0]
+    edit.setPlainText('ab ab')
+    edit.setFocus()
+    saved: list[bool] = []
+    monkeypatch.setattr(edit, 'save', lambda ask_name=False: saved.append(ask_name))
+    control, shift = QtCore.Qt.KeyboardModifier.ControlModifier, QtCore.Qt.KeyboardModifier.ShiftModifier
+
+    QTest.keyClick(edit, QtCore.Qt.Key.Key_S, control)
+    QTest.keyClick(edit, QtCore.Qt.Key.Key_S, control | shift)
+    assert saved == [False, True]
+
+    QTest.keyClick(edit, QtCore.Qt.Key.Key_F3)  # the search is not open
+    assert edit.textCursor().position() == 0
+    QTest.keyClick(edit, QtCore.Qt.Key.Key_F, control)
+    window.search_area.edit.setText('ab')
+    edit.setFocus()
+    QTest.keyClick(edit, QtCore.Qt.Key.Key_F3)
+    QTest.keyClick(edit, QtCore.Qt.Key.Key_F3)
+    assert edit.textCursor().position() == 5
+    QTest.keyClick(edit, QtCore.Qt.Key.Key_F3, shift)
+    assert edit.textCursor().position() == 2
+    window.hide()
+    window.deleteLater()
+
+
+def test_changed_lark_options_cause_automatic_run(
+    automatic_window: tuple[MainWindow, list[bool]], settings: dict[str, Any]
+) -> None:
+    window, runs = automatic_window
+    dialog = window.settings_window
+
+    # nothing changed, or no Lark option
+    dialog.close()
+    dialog.edit_number_spaces.setValue(2)
+    dialog.close()
+    assert not window.automatic_update_timer.isActive()
+
+    dialog.lark_start_rule_edit.setText('other')
+    dialog.close()
+    wait_for_timer(window)
+    assert len(runs) == 1
+    assert window.note_label.text().startswith('Output outdated')
+
+    # not if disabled, but when enabling it
+    dialog.automatic_update.setChecked(False)
+    dialog.lark_start_rule_edit.setText('start')
+    dialog.close()
+    assert not window.automatic_update_timer.isActive()
+    dialog.automatic_update.setChecked(True)
+    dialog.close()
+    wait_for_timer(window)
+    assert len(runs) == 2
+    assert window.note_label.text() == ''

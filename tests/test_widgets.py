@@ -258,22 +258,50 @@ def test_search_widget_highlights_and_navigates(qapp: QtWidgets.QApplication, se
     assert len(search.all_extra_selections) == 3
     assert len(target.extraSelections()) == 3
     assert search.button_next.isEnabled()
+    assert search.button_previous.isEnabled()
+    assert search.count_label.text() == '3 matches'
+
+    visited = []
+    for _ in range(4):
+        QTest.keyClick(search.edit, QtCore.Qt.Key.Key_Return)
+        visited.append((target.textCursor().position(), search.count_label.text()))
+    assert visited == [(2, '1 of 3'), (5, '2 of 3'), (8, '3 of 3'), (2, '1 of 3')]  # wraps around
+
+    visited = []
+    for _ in range(2):
+        QTest.keyClick(search.edit, QtCore.Qt.Key.Key_Return, QtCore.Qt.KeyboardModifier.ShiftModifier)
+        visited.append((target.textCursor().position(), search.count_label.text()))
+    assert visited == [(8, '3 of 3'), (5, '2 of 3')]
+
+    # continues from the cursor after it has been moved
+    target.moveCursor(QtGui.QTextCursor.MoveOperation.Start)
+    search.next_action()
+    assert search.count_label.text() == '1 of 3'
+
+    search.edit.setText('x')
+    assert search.count_label.text() == 'No matches'
+    assert not search.button_next.isEnabled()
     assert not search.button_previous.isEnabled()
 
-    positions = []
-    for _ in range(3):
-        search.next_action()
-        positions.append(target.textCursor().position())
-    assert positions == [2, 5, 8]
-    assert not search.button_next.isEnabled()
-    assert search.button_previous.isEnabled()
-
-    search.previous_action()
-    assert target.textCursor().position() == 6
-
     search.reset_and_hide()
-    search.edit.setText('')
     assert search.edit.text() == ''
+    assert search.count_label.text() == ''
+    assert not target.extraSelections()
+
+
+@pytest.mark.parametrize(('start', 'end', 'expected'), [(0, 2, 'ab'), (0, 5, ''), (1, 1, '')])
+def test_search_starts_with_selected_text(
+    qapp: QtWidgets.QApplication, settings: dict[str, Any], start: int, end: int, expected: str
+) -> None:
+    target = app.TextEdit('content', lambda _: None)
+    target.setPlainText('ab\nab')
+    select(target, start, end)
+    search = app.SearchWidget()
+
+    search.start_search(target)
+
+    assert search.edit.text() == expected
+    assert search.count_label.text() == ('2 matches' if expected else '')
 
 
 def test_settings_window_close_stores_values(qapp: QtWidgets.QApplication, settings: dict[str, Any]) -> None:
@@ -444,3 +472,33 @@ def test_enter_keeps_indentation(
     assert edit.toPlainText() == expected
     edit.undo()
     assert edit.toPlainText() == text
+
+
+def test_save_with_another_name(
+    qapp: QtWidgets.QApplication, settings: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / 'a.lark'
+    source.write_bytes(b'a\n')
+    other = tmp_path / 'b.lark'
+    edit = app.TextEdit('grammar', lambda _: None)
+    edit.load(str(source))
+    edit.insertPlainText('x')
+    suggested: list[str] = []
+    answers = ['', str(other)]
+
+    def get_name(_parent: object, _title: str, path: str, _filter: str) -> tuple[str, str]:
+        suggested.append(path)
+        return answers.pop(0), ''
+
+    monkeypatch.setattr(QtWidgets.QFileDialog, 'getSaveFileName', get_name)
+
+    assert not edit.save(ask_name=True)  # cancelled
+    assert edit.file == str(source)
+    assert edit.is_modified()
+
+    assert edit.save(ask_name=True)
+    assert edit.file == str(other)
+    assert not edit.is_modified()
+    assert suggested == [str(source)] * 2
+    assert source.read_bytes() == b'a\n'
+    assert other.read_bytes() == b'xa\n'
