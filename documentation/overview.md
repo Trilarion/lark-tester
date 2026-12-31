@@ -13,8 +13,9 @@ A single run (the `update()` function in [app.py](../source/lark_tester/app.py))
 1. **Parse.** The active grammar tab is compiled with `Lark(...)` using the options from the
    settings (parser, lexer, ambiguity, starting rule, `maybe_placeholders`,
    `propagate_positions`). The active test content tab is parsed and the tree is shown with
-   `Tree.pretty()`. If this fails, the error is shown in red in the parse output and the
-   transform stage is skipped.
+   `Tree.pretty()` by default. The optional collapsible view displays the same result in a
+   `QTreeView` with rule names, token types and values, and `None` placeholders. Parse errors
+   appear in red in the text view and skip the transform stage.
 2. **Transform.** The active transformer text is executed with `exec` in a fresh namespace that is
    seeded with `Lark`, `Transformer`, `Discard` and `v_args`. It must define a class
    `MyTransformer`, which is applied to the parse tree. Lists, tuples and dicts are shown one

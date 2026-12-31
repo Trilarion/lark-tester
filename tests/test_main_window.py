@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -96,6 +97,72 @@ def test_main_window_runs_json_example(
     assert window.parsed.toPlainText().startswith('UnexpectedEOF')
     assert window.transformed.toPlainText() == ''
 
+    window.deleteLater()
+
+
+def test_tree_view_follows_parse_results_and_settings(
+    qapp: QtWidgets.QApplication, isolated_app_globals: Path, settings: dict[str, Any]
+) -> None:
+    window = MainWindow()
+    window.grammars[0].setPlainText('start: pair\npair: WORD [NUMBER]\n%import common.WORD\n%import common.NUMBER')
+    window.contents[0].setPlainText('hello')
+    window.transformers[0].setPlainText('class MyTransformer(Transformer):\n    pass')
+    app.update(window)
+    assert window.parsed_stack.currentWidget() is window.parsed
+    text = window.parsed.toPlainText()
+
+    window.settings_window.show_tree_view.setChecked(True)
+    window.settings_window.close()
+    app.update(window)
+    assert window.parsed_stack.currentWidget() is window.parsed_tree
+    assert window.parsed.toPlainText() == text
+    model = window.parsed_tree.model()
+    root = model.index(0, 0)
+    assert root.data() == 'start'
+    assert window.parsed_tree.isExpanded(root)
+    pair = model.index(0, 0, root)
+    assert pair.data() == 'pair'
+    assert model.index(0, 0, pair).data() == "WORD: 'hello'"
+    assert model.index(1, 0, pair).data() == 'None'
+
+    window.contents[0].setPlainText('!')
+    app.update(window)
+    assert window.parsed_stack.currentWidget() is window.parsed
+    assert 'Unexpected' in window.parsed.toPlainText()
+    assert model.rowCount() == 0
+
+    window.contents[0].setPlainText('new42')
+    app.update(window)
+    assert window.parsed_stack.currentWidget() is window.parsed_tree
+    pair = model.index(0, 0, model.index(0, 0))
+    assert model.index(1, 0, pair).data() == "NUMBER: '42'"
+
+    settings['options.lark.tree_view'] = False
+    app.update(window)
+    assert window.parsed_stack.currentWidget() is window.parsed
+    assert model.rowCount() == 0
+    window.deleteLater()
+
+
+def test_save_collapsed_tree_as_text(
+    qapp: QtWidgets.QApplication, isolated_app_globals: Path, settings: dict[str, Any], examples: dict[str, str]
+) -> None:
+    settings['options.lark.tree_view'] = True
+    window = MainWindow()
+    window.grammars[0].setPlainText(examples['grammar'])
+    window.contents[0].setPlainText(examples['content'])
+    window.transformers[0].setPlainText(examples['transformer'])
+    app.update(window)
+    assert window.transformed.toPlainText() == "key: ['item0', 'item1', 3.14]"
+
+    window.parsed_tree.collapseAll()
+    window.parsed_tree.setFocus()
+    output = isolated_app_globals / 'tree.txt'
+    with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(output), '')):
+        window.save_action()
+    saved = output.read_text(encoding='utf-8')
+    assert saved == window.parsed.toPlainText()
+    assert '3.14' in saved
     window.deleteLater()
 
 

@@ -49,6 +49,7 @@ default_settings: dict[str, Any] = {
     'options.lark.ambiguity': 0,
     'options.lark.maybe_placeholders': True,
     'options.lark.propagate_positions': False,
+    'options.lark.tree_view': False,
     'window.size.width': minimal_window_size[0],
     'window.size.height': minimal_window_size[1],
     'path.current': '',  # last used directory in file dialogs, set to the root path at start if missing or invalid
@@ -301,6 +302,10 @@ class SettingsWindow(QtWidgets.QWidget):
         self.lark_propagate_positions.setChecked(settings['options.lark.propagate_positions'])
         self.lark_propagate_positions.setToolTip('If checked, tree nodes get line/column information (tree.meta).')
 
+        self.show_tree_view = QtWidgets.QCheckBox()
+        self.show_tree_view.setChecked(settings['options.lark.tree_view'])
+        self.show_tree_view.setToolTip('Show collapsible rules and tokens on the next parse.')
+
         l = QtWidgets.QFormLayout(lark_groupbox)
         l.addRow('Parser', self.lark_parser_combobox)
         l.addRow('Lexer', self.lark_lexer_combobox)
@@ -308,6 +313,7 @@ class SettingsWindow(QtWidgets.QWidget):
         l.addRow('Starting rule', self.lark_start_rule_edit)
         l.addRow('Maybe placeholders', self.lark_maybe_placeholders)
         l.addRow('Propagate positions', self.lark_propagate_positions)
+        l.addRow('Collapsible parse tree', self.show_tree_view)
 
         # edits group box
         edits_groupbox = QtWidgets.QGroupBox('Edit')
@@ -353,6 +359,7 @@ class SettingsWindow(QtWidgets.QWidget):
         settings['options.lark.ambiguity'] = self.lark_ambiguity_combobox.currentIndex()
         settings['options.lark.maybe_placeholders'] = self.lark_maybe_placeholders.isChecked()
         settings['options.lark.propagate_positions'] = self.lark_propagate_positions.isChecked()
+        settings['options.lark.tree_view'] = self.show_tree_view.isChecked()
         settings['options.edit.tabs.replace'] = self.edit_replace_tabs.isChecked()
         settings['options.edit.tabs.replacement_spaces'] = self.edit_number_spaces.value()
         settings['options.edit.wrap_lines'] = self.edit_wrap_lines.isChecked()
@@ -595,6 +602,20 @@ class SearchWidget(QtWidgets.QWidget):
             super().keyPressEvent(e)
 
 
+def _tree_item(node: lark.Tree[Any] | lark.Token | None) -> QtGui.QStandardItem:
+    """
+    Build a row for a rule and its children, a token or a missing optional value.
+    """
+    if isinstance(node, lark.Tree):
+        item = QtGui.QStandardItem(str(node.data))
+        for child in node.children:
+            item.appendRow(_tree_item(child))
+        return item
+    if isinstance(node, lark.Token):
+        return QtGui.QStandardItem(f'{node.type}: {str(node)!r}')
+    return QtGui.QStandardItem('None')
+
+
 class MainWindow(QtWidgets.QWidget):
     """
     The main window of the Lark tester.
@@ -697,8 +718,19 @@ class MainWindow(QtWidgets.QWidget):
         self.parsed.setFont(font)
         if not wrap_lines:
             self.parsed.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
+        self.parsed_tree = QtWidgets.QTreeView()
+        self.parsed_tree.setFont(font)
+        self.parsed_tree.setHeaderHidden(True)
+        self.parsed_tree.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.parsed_model = QtGui.QStandardItemModel(self.parsed_tree)
+        self.parsed_tree.setModel(self.parsed_model)
+        self.parsed_tree.header().setStretchLastSection(False)
+        self.parsed_tree.header().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.parsed_stack = QtWidgets.QStackedWidget()
+        self.parsed_stack.addWidget(self.parsed)
+        self.parsed_stack.addWidget(self.parsed_tree)
         l = QtWidgets.QVBoxLayout()
-        l.addWidget(self.parsed)
+        l.addWidget(self.parsed_stack)
         parsed_groupbox.setLayout(l)
 
         # transformed output
@@ -882,11 +914,18 @@ class MainWindow(QtWidgets.QWidget):
         """
         return self.transformers[self.transformer_tabs.currentIndex()].toPlainText()
 
-    def set_parsed(self, text: str) -> None:
+    def set_parsed(self, tree: lark.Tree[Any]) -> None:
         """
-        Sets the content of the parsed output edit area to text.
+        Keep the plain text available for saving in either display mode.
         """
-        self.parsed.setTextNoScroll(text)
+        self.parsed.setTextNoScroll(tree.pretty())
+        self.parsed_model.clear()
+        if settings['options.lark.tree_view']:
+            self.parsed_model.appendRow(_tree_item(tree))
+            self.parsed_tree.expandToDepth(1)
+            self.parsed_stack.setCurrentWidget(self.parsed_tree)
+        else:
+            self.parsed_stack.setCurrentWidget(self.parsed)
 
     @staticmethod
     def error_html(text: str) -> str:
@@ -899,6 +938,8 @@ class MainWindow(QtWidgets.QWidget):
         """
         Sets the content of the parsed output edit area to text printed in red and scrolls up.
         """
+        self.parsed_model.clear()
+        self.parsed_stack.setCurrentWidget(self.parsed)
         self.parsed.setPlainText('')
         self.parsed.appendHtml(self.error_html(text))
         # TODO better formatting to better show the position of the error?
@@ -946,11 +987,12 @@ class MainWindow(QtWidgets.QWidget):
 
     def save_action(self) -> None:
         """
-        The load content button has been pressed. If the focus is in one of the text edits on the left, call their
-        respective method to load new content.
+        Save the focused editor or output, including the text version of the tree view.
         """
         focus = self.focusWidget()
-        if isinstance(focus, (TextEdit, TextDisplay)):
+        if focus is self.parsed_tree:
+            self.parsed.save()
+        elif isinstance(focus, (TextEdit, TextDisplay)):
             focus.save()
         else:
             self.show_message('Cannot save content here.')
@@ -1022,7 +1064,7 @@ class _UpdateWindow(Protocol):
     def grammar(self) -> str: ...
     def content(self) -> str: ...
     def transformer(self) -> str: ...
-    def set_parsed(self, text: str) -> None: ...
+    def set_parsed(self, tree: lark.Tree[Any]) -> None: ...
     def set_parsed_error(self, text: str) -> None: ...
     def set_transformed(self, text: str) -> None: ...
     def set_transformed_error(self, text: str) -> None: ...
@@ -1061,7 +1103,7 @@ def update(main_window: _UpdateWindow) -> None:
         # no need to transform
         main_window.set_transformed('')
         return
-    main_window.set_parsed(parsed_tree.pretty())
+    main_window.set_parsed(parsed_tree)
 
     # then transform
     transformer = main_window.transformer()

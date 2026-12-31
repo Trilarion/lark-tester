@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import lark
 import pytest
 
 # Must be set before any Qt platform plugin is loaded.
@@ -41,8 +42,8 @@ class StubWindow:
     def transformer(self) -> str:
         return self.transformer_text
 
-    def set_parsed(self, text: str) -> None:
-        self.parsed = text
+    def set_parsed(self, tree: lark.Tree[Any]) -> None:
+        self.parsed = tree.pretty()
 
     def set_parsed_error(self, text: str) -> None:
         self.parsed_error = text
