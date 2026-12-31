@@ -369,54 +369,51 @@ class SettingsWindow(QtWidgets.QWidget):
 
 class LarkHighlighter(QtGui.QSyntaxHighlighter):
     """
-    Highlighter for the Lark Grammar. Follows the typical pattern for QSyntaxHighlighter and unfortunately doesn't use
-    Lark.
+    Highlighter for the Lark grammar. Doesn't use Lark itself, because a grammar is mostly incomplete while typing.
+    Instead, all tokens (modelled on the terminals in lark.load_grammar) are matched in a single pass, so that e.g.
+    quotes inside a regular expression do not start a string.
     """
 
     styles: dict[str, QtGui.QTextCharFormat] = {
         'statement': common.createTextCharFormat('mediumblue', style='bold'),
         'comment': common.createTextCharFormat('darkgray', style='italic'),
-        'string': common.createTextCharFormat('darkcyan', style='bold')
+        'string': common.createTextCharFormat('darkcyan', style='bold'),
+        'regexp': common.createTextCharFormat('darkgreen'),
+        'rule': common.createTextCharFormat('darkmagenta'),
+        'terminal': common.createTextCharFormat('saddlebrown'),
+        'number': common.createTextCharFormat('mediumblue'),
+        'operator': common.createTextCharFormat('dimgray', style='bold')
     }
 
-    statements: tuple[str, ...] = ('%ignore', '%import', '%declare', '%override', '%extend')
+    # the names are keys of styles, the leftmost match wins and at the same position the first one in this list
+    tokens: tuple[tuple[str, str], ...] = (
+        ('comment', r'(?://|#).*'),
+        ('string', r'"(?:\\.|[^"\\])*+"i?'),
+        ('regexp', r'/(?!/)(?:\\.|[^/\\])*+/[imslux]*'),
+        ('statement', r'%(?:ignore|import|declare|override|extend)\b'),
+        ('terminal', r'\b_?[A-Z][_A-Z0-9]*\b'),
+        ('rule', r'\b_?[a-z][_a-z0-9]*\b'),
+        ('number', r'[+-]?\b\d+\b'),
+        ('operator', r'->|\.\.|[|:*+?!~]')
+    )
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """
-        Defines the Basic rules as well as color schemes.
+        Combines the tokens to a single regular expression.
         """
         super().__init__(*args, **kwargs)
-
-        rules: list[tuple[str, str]] = []
-
-        # rules
-        rules += [(r'{}\b'.format(s), 'statement') for s in LarkHighlighter.statements]
-
-
-        self.rules: list[tuple[QtCore.QRegularExpression, QtGui.QTextCharFormat]] = [
-            (QtCore.QRegularExpression(pattern), LarkHighlighter.styles[format]) for (pattern, format) in rules]
-
-        # strings and comments are matched in one pass (leftmost match wins), so that '//' inside a string is not a
-        # comment and quotes inside a comment are not strings
-        self.string_or_comment = QtCore.QRegularExpression(r'(?<string>"[^"\\]*(\\.[^"\\]*)*")|(?<comment>//[^\n]*)')
+        self.regex = QtCore.QRegularExpression('|'.join(f'(?<{name}>{pattern})' for name, pattern in self.tokens))
 
     def highlightBlock(self, text: str) -> None:
         """
         Highlights a block.
         """
-
-        for regex, fmt in self.rules:
-
-            i = regex.globalMatch(text)
-            while i.hasNext():
-                match = i.next()
-                self.setFormat(match.capturedStart(), match.capturedLength(), fmt)
-
-        matches = self.string_or_comment.globalMatch(text)
+        matches = self.regex.globalMatch(text)
         while matches.hasNext():
             match = matches.next()
-            name = 'string' if match.capturedStart('string') >= 0 else 'comment'
-            self.setFormat(match.capturedStart(), match.capturedLength(), LarkHighlighter.styles[name])
+            # every token is a capture group of its own without inner groups, so the last one is the one that matched
+            name = self.tokens[match.lastCapturedIndex() - 1][0]
+            self.setFormat(match.capturedStart(), match.capturedLength(), self.styles[name])
 
 
 class SearchWidget(QtWidgets.QWidget):

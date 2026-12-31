@@ -18,18 +18,32 @@ def look(fmt: QtGui.QTextCharFormat) -> Look:
 
 
 def looks_by_position(highlighter_cls: type[QtGui.QSyntaxHighlighter], text: str) -> list[Look | None]:
-    """Highlight a one-line text and return the look of every character (None if unformatted)."""
+    """Highlight a text and return the look of every character (None if unformatted)."""
     document = QtGui.QTextDocument()
     document.setPlainText(text)
     highlighter = highlighter_cls(document)
     highlighter.rehighlight()
-    layout = document.firstBlock().layout()
-    assert layout is not None
     result: list[Look | None] = [None] * len(text)
-    for r in layout.formats():  # later ranges override earlier ones, like in Qt
-        for i in range(r.start, r.start + r.length):
-            result[i] = look(r.format)
+    block = document.begin()
+    while block.isValid():
+        layout = block.layout()
+        assert layout is not None
+        for r in layout.formats():  # later ranges override earlier ones, like in Qt
+            for i in range(r.start, r.start + r.length):
+                result[block.position() + i] = look(r.format)
+        block = block.next()
     return result
+
+
+def assert_styles(highlighter_cls: Any, text: str, expected: list[tuple[str, str | None]]) -> None:
+    """Check the style (None if unformatted) of consecutive, completely and uniformly formatted parts of the text."""
+    looks = looks_by_position(highlighter_cls, text)
+    position = 0
+    for part, style in expected:
+        position = text.index(part, position)
+        wanted = look(highlighter_cls.styles[style]) if style else None
+        assert looks[position:position + len(part)] == [wanted] * len(part), part
+        position += len(part)
 
 
 def test_write_text_overwrites_and_keeps_non_ascii(tmp_path: Path) -> None:
@@ -60,6 +74,43 @@ def test_lark_highlighter_marks_statement_string_and_comment(qapp: QtWidgets.QAp
     assert looks[text.index('"x"')] == look(styles['string'])
     assert looks[text.index('//')] == look(styles['comment'])
     assert looks[text.index(' "x"')] is None
+
+
+@pytest.mark.parametrize('text, expected', [
+    ('?pair.2: WORD+ "a"i -> foo', [
+        ('?', 'operator'), ('pair', 'rule'), ('2', 'number'), (':', 'operator'), ('WORD', 'terminal'),
+        ('+', 'operator'), ('"a"i', 'string'), ('->', 'operator'), ('foo', 'rule')]),
+    ('_A1: /[^"]+/i | "b" // c', [
+        ('_A1', 'terminal'), ('/[^"]+/i', 'regexp'), ('|', 'operator'), ('"b"', 'string'), ('// c', 'comment')]),
+    (r'U: /x:\/\/y#/ "\\" "//"', [(r'/x:\/\/y#/', 'regexp'), (r'"\\"', 'string'), ('"//"', 'string')]),
+    ('a: B # "x" /y/', [('B', 'terminal'), ('# "x" /y/', 'comment')]),
+    ('a: "open\nb: "ok"', [('"', None), ('open', 'rule'), ('b', 'rule'), ('"ok"', 'string')]),
+    ('%ignore WS\n%other Mixed', [('%ignore', 'statement'), ('WS', 'terminal'), ('%', None), ('Mixed', None)]),
+])
+def test_lark_highlighter_tokens(
+    qapp: QtWidgets.QApplication, text: str, expected: list[tuple[str, str | None]]
+) -> None:
+    assert_styles(app.LarkHighlighter, text, expected)
+
+
+@pytest.mark.parametrize('text, expected', [
+    ('async with a as b: await c', [
+        ('async', 'keyword'), ('with', 'keyword'), ('as', 'keyword'), ('await', 'keyword')]),
+    ('nonlocal x; print(x)', [('nonlocal', 'keyword'), ('print', None)]),
+    ('# it is """ here\nx', [('# it is """ here', 'comment'), ('x', None)]),
+    ('y = "\'\'\'"\nx', [('"\'\'\'"', 'string'), ('x', None)]),
+    ('"""a # \'\'\'\n\nif "b" \\""" c\nd""" if # e\nx', [
+        ('"""a # \'\'\'', 'string2'), ('if "b" \\""" c', 'string2'), ('d"""', 'string2'), ('if', 'keyword'),
+        ('# e', 'comment'), ('x', None)]),
+    ("\'\'\'a\'\'\' if \'\'\'b\n\"\"\"\'\'\'\nx", [
+        ("\'\'\'a\'\'\'", 'string2'), ('if', 'keyword'), ("\'\'\'b", 'string2'), ("\"\"\"\'\'\'", 'string2'),
+        ('x', None)]),
+    ('"" + ""\nx', [('""', 'string'), ('""', 'string'), ('x', None)]),
+])
+def test_python_highlighter_keywords_and_strings(
+    qapp: QtWidgets.QApplication, text: str, expected: list[tuple[str, str | None]]
+) -> None:
+    assert_styles(common.PythonHighlighter, text, expected)
 
 
 def test_line_number_area_width_grows_with_digits(qapp: QtWidgets.QApplication) -> None:

@@ -197,11 +197,10 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
 
     # Python keywords
     keywords: list[str] = [
-        'and', 'assert', 'break', 'class', 'continue', 'def',
-        'del', 'elif', 'else', 'except', 'exec', 'finally',
-        'for', 'from', 'global', 'if', 'import', 'in',
-        'is', 'lambda', 'not', 'or', 'pass', 'print',
-        'raise', 'return', 'try', 'while', 'yield',
+        'and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue',
+        'def', 'del', 'elif', 'else', 'except', 'finally', 'for', 'from',
+        'global', 'if', 'import', 'in', 'is', 'lambda', 'nonlocal', 'not',
+        'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield',
         'None', 'True', 'False',
     ]
 
@@ -216,16 +215,22 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
     # Python braces
     braces: list[str] = [r'\{', r'\}', r'\(', r'\)', r'\[', r'\]']
 
+    # triple quotes by capture group name
+    multiline: dict[str, str] = {'single': "'''", 'double': '"""'}
+
+    @staticmethod
+    def multiline_rest(quotes: str, name: str) -> str:
+        """
+        Pattern for the text after the opening triple quotes up to the closing ones (captured as <name>_end) or, if
+        there are none, up to the end of the block.
+        """
+        return rf'(?:\\.|(?!{quotes})[^\\])*+\\?(?<{name}_end>{quotes})?'
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """
         Defines the Basic rules as well as color scheme
         """
         super().__init__(*args, **kwargs)
-
-        # Multi-line strings (expression, flag, style)
-        # FIXME: The triple-quotes in these two lines will mess up the syntax highlighting from this point onward
-        self.tri_single: tuple[QtCore.QRegularExpression, int, QtGui.QTextCharFormat] = (QtCore.QRegularExpression("'''"), 1, PythonHighlighter.styles['string2'])
-        self.tri_double: tuple[QtCore.QRegularExpression, int, QtGui.QTextCharFormat] = (QtCore.QRegularExpression('"""'), 2, PythonHighlighter.styles['string2'])
 
         rules: list[tuple[str, int, QtGui.QTextCharFormat]] = []
 
@@ -250,10 +255,16 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
             (r'\b[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\b', 0, PythonHighlighter.styles['numbers']),
         ]
 
-        # strings and comments are matched in one pass (leftmost match wins), so that a '#' inside a string is not a
-        # comment and quotes inside a comment are not strings
+        # strings (also triple-quoted ones) and comments are matched in one pass (leftmost match wins), so that a '#'
+        # inside a string is not a comment and quotes inside a comment or another string do not start a string
         self.string_or_comment = QtCore.QRegularExpression(
-            r"""(?<string>"[^"\\]*(\\.[^"\\]*)*"|'[^'\\]*(\\.[^'\\]*)*')|(?<comment>#[^\n]*)""")
+            '|'.join(f'(?<{name}>{quotes}{self.multiline_rest(quotes, name)})' for name, quotes in self.multiline.items())
+            + r'''|(?<string>"(?:\\.|[^"\\])*+"|'(?:\\.|[^'\\])*+')|(?<comment>#.*)''')
+
+        # the remainder of a triple-quoted string that started in a previous block, by block state
+        self.continuations: dict[int, tuple[str, QtCore.QRegularExpression]] = {
+            state: (name, QtCore.QRegularExpression(f'^{self.multiline_rest(quotes, name)}'))
+            for state, (name, quotes) in enumerate(self.multiline.items(), start=1)}
 
         # Build a QRegularExpression for each pattern
         self.rules: list[tuple[QtCore.QRegularExpression, int, QtGui.QTextCharFormat]] = [
@@ -271,62 +282,25 @@ class PythonHighlighter(QtGui.QSyntaxHighlighter):
                 # We actually want the position of the nth captured group
                 self.setFormat(match.capturedStart(nth), match.capturedLength(nth), format)
 
-        matches = self.string_or_comment.globalMatch(text)
+        # strings and comments, they override the other rules
+        self.setCurrentBlockState(0)
+        offset = 0
+        if self.previousBlockState() in self.continuations:
+            name, regex = self.continuations[self.previousBlockState()]
+            match = regex.match(text)
+            self.setFormat(0, match.capturedLength(), self.styles['string2'])
+            if not match.capturedLength(f'{name}_end'):
+                self.setCurrentBlockState(self.previousBlockState())
+                return
+            offset = match.capturedEnd()
+
+        matches = self.string_or_comment.globalMatch(text, offset)
         while matches.hasNext():
             match = matches.next()
-            name = 'string' if match.capturedStart('string') >= 0 else 'comment'
-            self.setFormat(match.capturedStart(), match.capturedLength(), PythonHighlighter.styles[name])
-
-        self.setCurrentBlockState(0)
-
-        # Do multi-line strings; a block that continues a triple-double-quoted string must look for its delimiter first
-        delimiters = [self.tri_single, self.tri_double]
-        if self.previousBlockState() == self.tri_double[1]:
-            delimiters.reverse()
-        for delimiter in delimiters:
-            if self.match_multiline(text, *delimiter):
-                break
-
-    def match_multiline(self, text: str, delimiter: QtCore.QRegularExpression, in_state: int,
-                        style: QtGui.QTextCharFormat) -> bool:
-        """
-        Do highlighting of multi-line strings. ``delimiter`` should be a
-        ``QRegularExpression`` for triple-single-quotes or triple-double-quotes, and
-        ``in_state`` should be a unique integer to represent the corresponding
-        state changes when inside those strings. Returns True if we're still
-        inside a multi-line string when this function is finished.
-        """
-        # If inside triple-single quotes, start at 0
-        if self.previousBlockState() == in_state:
-            start = 0
-            add = 0
-        # Otherwise, look for the delimiter on this line
-        else:
-            match = delimiter.match(text)
-            start = match.capturedStart()
-            # Move past this match
-            add = match.capturedLength()
-
-        # As long as there's a delimiter match on this line...
-        while start >= 0:
-            # Look for the ending delimiter
-            match = delimiter.match(text, start + add)
-            end = match.capturedStart()
-            # Ending delimiter on this line?
-            if end >= add:
-                length = end - start + add + match.capturedLength()
-                self.setCurrentBlockState(0)
-            # No; multi-line string
-            else:
-                self.setCurrentBlockState(in_state)
-                length = len(text) - start + add
-            # Apply formatting
-            self.setFormat(start, length, style)
-            # Look for the next match
-            start = delimiter.match(text, start + length).capturedStart()
-
-        # Return True if still inside a multi-line string, False otherwise
-        if self.currentBlockState() == in_state:
-            return True
-        else:
-            return False
+            style = 'comment' if match.capturedLength('comment') else 'string'
+            for state, (name, _) in self.continuations.items():
+                if match.capturedLength(name):
+                    style = 'string2'
+                    if not match.capturedLength(f'{name}_end'):
+                        self.setCurrentBlockState(state)
+            self.setFormat(match.capturedStart(), match.capturedLength(), self.styles[style])
