@@ -29,7 +29,8 @@ Because the transformer text is executed as Python code, only run transformers y
   - the settings (`default_settings`, `sanitize_settings()`),
   - the text widgets (`TextEdit` for editable tabs, `TextDisplay` for the read-only outputs,
     `TabWidget`),
-  - `LarkHighlighter` for grammar syntax highlighting,
+  - `LarkHighlighter` for grammar syntax highlighting and `ParseHighlighter` for the parse output,
+    which takes its styles from the parse tree,
   - `SearchWidget` (Ctrl+F),
   - `SettingsWindow` and `MainWindow`,
   - `update()` and the `__main__` start-up code.
@@ -53,7 +54,8 @@ The settings window (Lark group) offers:
 - the ambiguity handling (Earley only),
 - the starting rule,
 - `maybe_placeholders` (Lark 1.x default: on, an unmatched optional `[...]` yields `None`),
-- `propagate_positions`.
+- `propagate_positions`,
+- the display of the parse tree: collapsible view, highlighting of the text view.
 
 ## Main window
 

@@ -50,6 +50,7 @@ default_settings: dict[str, Any] = {
     'options.lark.maybe_placeholders': True,
     'options.lark.propagate_positions': False,
     'options.lark.tree_view': False,
+    'options.lark.highlight_output': True,
     'window.size.width': minimal_window_size[0],
     'window.size.height': minimal_window_size[1],
     'path.current': '',  # last used directory in file dialogs, set to the root path at start if missing or invalid
@@ -306,6 +307,10 @@ class SettingsWindow(QtWidgets.QWidget):
         self.show_tree_view.setChecked(settings['options.lark.tree_view'])
         self.show_tree_view.setToolTip('Show collapsible rules and tokens on the next parse.')
 
+        self.highlight_output = QtWidgets.QCheckBox()
+        self.highlight_output.setChecked(settings['options.lark.highlight_output'])
+        self.highlight_output.setToolTip('Color rules and tokens in the text view on the next parse.')
+
         l = QtWidgets.QFormLayout(lark_groupbox)
         l.addRow('Parser', self.lark_parser_combobox)
         l.addRow('Lexer', self.lark_lexer_combobox)
@@ -314,6 +319,7 @@ class SettingsWindow(QtWidgets.QWidget):
         l.addRow('Maybe placeholders', self.lark_maybe_placeholders)
         l.addRow('Propagate positions', self.lark_propagate_positions)
         l.addRow('Collapsible parse tree', self.show_tree_view)
+        l.addRow('Highlight parse output', self.highlight_output)
 
         # edits group box
         edits_groupbox = QtWidgets.QGroupBox('Edit')
@@ -360,6 +366,7 @@ class SettingsWindow(QtWidgets.QWidget):
         settings['options.lark.maybe_placeholders'] = self.lark_maybe_placeholders.isChecked()
         settings['options.lark.propagate_positions'] = self.lark_propagate_positions.isChecked()
         settings['options.lark.tree_view'] = self.show_tree_view.isChecked()
+        settings['options.lark.highlight_output'] = self.highlight_output.isChecked()
         settings['options.edit.tabs.replace'] = self.edit_replace_tabs.isChecked()
         settings['options.edit.tabs.replacement_spaces'] = self.edit_number_spaces.value()
         settings['options.edit.wrap_lines'] = self.edit_wrap_lines.isChecked()
@@ -414,6 +421,55 @@ class LarkHighlighter(QtGui.QSyntaxHighlighter):
             # every token is a capture group of its own without inner groups, so the last one is the one that matched
             name = self.tokens[match.lastCapturedIndex() - 1][0]
             self.setFormat(match.capturedStart(), match.capturedLength(), self.styles[name])
+
+
+def _pretty_styles(tree: lark.Tree[Any], level: int = 0) -> list[tuple[int, str]]:
+    """
+    Describes the lines of tree.pretty(), which has the same structure: the length of the leading part with the rule name
+    (0 if there is none) and the style of the remaining line. The text alone is ambiguous, tokens can look like rules.
+    """
+    def value_lines(child: object) -> list[tuple[int, str]]:
+        style = 'none' if child is None else 'value'
+        return [(0, style)] * (str(child).count('\n') + 1)
+
+    rule_length = 2 * level + len(str(tree.data))
+    if len(tree.children) == 1 and not isinstance(tree.children[0], lark.Tree):
+        # a single value is on the same line as the rule
+        first, *others = value_lines(tree.children[0])
+        return [(rule_length, first[1]), *others]
+    lines = [(rule_length, 'value')]
+    for child in tree.children:
+        lines.extend(_pretty_styles(child, level + 1) if isinstance(child, lark.Tree) else value_lines(child))
+    return lines
+
+
+class ParseHighlighter(QtGui.QSyntaxHighlighter):
+    """
+    Highlighter for the parsed output. The styles of the lines come from the parse tree, set them before the text.
+    """
+
+    styles: dict[str, QtGui.QTextCharFormat] = {
+        'rule': LarkHighlighter.styles['rule'],
+        'value': LarkHighlighter.styles['string'],
+        'none': LarkHighlighter.styles['comment']
+    }
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """
+        Starts without any highlighting.
+        """
+        super().__init__(*args, **kwargs)
+        self.lines: list[tuple[int, str]] = []  # see _pretty_styles()
+
+    def highlightBlock(self, text: str) -> None:
+        """
+        Highlights a block.
+        """
+        block = self.currentBlock()
+        if block.blockNumber() < len(self.lines):
+            rule_length, style = self.lines[block.blockNumber()]
+            self.setFormat(0, rule_length, self.styles['rule'])
+            self.setFormat(rule_length, block.length() - rule_length, self.styles[style])
 
 
 class SearchWidget(QtWidgets.QWidget):
@@ -715,6 +771,7 @@ class MainWindow(QtWidgets.QWidget):
         self.parsed.setFont(font)
         if not wrap_lines:
             self.parsed.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
+        self.parsed_highlighter = ParseHighlighter(self.parsed.document())
         self.parsed_tree = QtWidgets.QTreeView()
         self.parsed_tree.setFont(font)
         self.parsed_tree.setHeaderHidden(True)
@@ -928,6 +985,8 @@ class MainWindow(QtWidgets.QWidget):
         """
         Keep the plain text available for saving in either display mode.
         """
+        highlight = settings['options.lark.highlight_output'] and not settings['options.lark.tree_view']
+        self.parsed_highlighter.lines = _pretty_styles(tree) if highlight else []
         self.parsed.setTextNoScroll(tree.pretty())
         self.parsed_model.clear()
         if settings['options.lark.tree_view']:
@@ -950,6 +1009,7 @@ class MainWindow(QtWidgets.QWidget):
         """
         self.parsed_model.clear()
         self.parsed_stack.setCurrentWidget(self.parsed)
+        self.parsed_highlighter.lines = []  # keep the red color
         self.parsed.setPlainText('')
         self.parsed.appendHtml(self.error_html(text))
         # TODO better formatting to better show the position of the error?

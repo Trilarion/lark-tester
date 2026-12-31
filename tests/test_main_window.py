@@ -191,6 +191,83 @@ def test_tree_view_follows_parse_results_and_settings(
     window.deleteLater()
 
 
+def parsed_colors(window: MainWindow) -> list[list[tuple[str, str]]]:
+    """The highlighted parts of every line in the parsed output with the names of their styles."""
+    names = {fmt.foreground().color().name(): name for name, fmt in app.ParseHighlighter.styles.items()}
+    result = []
+    block = window.parsed.document().begin()
+    while block.isValid():
+        layout = block.layout()
+        assert layout is not None
+        result.append([(block.text()[r.start:r.start + r.length].strip(), names[r.format.foreground().color().name()])
+                       for r in layout.formats()])
+        block = block.next()
+    return result
+
+
+def test_parse_output_is_highlighted_from_the_tree(
+    qapp: QtWidgets.QApplication, isolated_app_globals: Path, settings: dict[str, Any]
+) -> None:
+    window = MainWindow()
+    tree = lark.Tree('start', [
+        lark.Tree('pair', [lark.Token('W', 'pair'), lark.Tree('pair', []), None]),
+        lark.Tree('one', [lark.Token('W', '\N{VIOLIN}a\nb')]),
+        lark.Tree('one', [None]),
+        lark.Token('W', 'c\n\nd'),
+    ])
+    window.set_parsed(tree)
+    text = window.parsed.toPlainText()
+    assert text == tree.pretty()
+    colors = parsed_colors(window)
+    assert colors == [
+        [('start', 'rule')], [('pair', 'rule')], [('pair', 'value')], [('pair', 'rule')], [('None', 'none')],
+        [('one', 'rule'), ('\N{VIOLIN}a', 'value')], [('b', 'value')], [('one', 'rule'), ('None', 'none')],
+        [('c', 'value')], [], [('d', 'value')], []]
+
+    # search results are shown in addition
+    window.search_area.start_search(window.parsed)
+    window.search_area.edit.setText('pair')
+    assert len(window.parsed.extraSelections()) == 3
+    assert parsed_colors(window) == colors
+    window.search_area.reset_and_hide()
+
+    # errors stay red, afterwards the highlighting is back
+    window.set_parsed_error('start: failed')
+    assert not any(parsed_colors(window))
+    cursor = window.parsed.document().find('failed')
+    assert cursor.charFormat().foreground().color().name() == '#ff0000'
+    window.set_parsed(tree)
+    assert parsed_colors(window) == colors
+
+    settings['options.lark.highlight_output'] = False
+    window.set_parsed(tree)
+    assert not any(parsed_colors(window))
+    assert window.parsed.toPlainText() == text
+    window.deleteLater()
+
+
+def test_highlighting_after_an_error_leaves_no_red_text(
+    qapp: QtWidgets.QApplication, isolated_app_globals: Path, settings: dict[str, Any]
+) -> None:
+    settings['options.lark.highlight_output'] = False
+    window = MainWindow()
+    window.set_parsed_error('failed')
+    window.set_parsed(lark.Tree('start', []))
+    cursor = window.parsed.document().find('start')
+    assert cursor.charFormat().foreground().color().name() != '#ff0000'
+    window.deleteLater()
+
+
+def test_highlighted_lines_match_pretty_for_example(examples: dict[str, str]) -> None:
+    tree = lark.Lark(examples['grammar']).parse(examples['content'])
+    lines = tree.pretty().splitlines()
+    styles = app._pretty_styles(tree)
+    assert len(styles) == len(lines)
+    rules = {str(t.data) for t in tree.iter_subtrees()}
+    for line, (length, _) in zip(lines, styles):
+        assert length == 0 or line[:length].strip() in rules
+
+
 def test_save_collapsed_tree_as_text(
     qapp: QtWidgets.QApplication, isolated_app_globals: Path, settings: dict[str, Any], examples: dict[str, str]
 ) -> None:

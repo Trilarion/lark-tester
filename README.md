@@ -67,6 +67,9 @@ Enable **Collapsible parse tree** in the Lark settings and press F5 to browse ru
 Expand a rule to inspect its children. Ctrl+S in the tree saves the full indented text, even when
 branches are collapsed. Clear the setting and press F5 to return to the searchable text view.
 
+The text view colors rule names, token values and missing optional values (`None`) differently. Clear
+**Highlight parse output** in the Lark settings and press F5 to show it in plain text.
+
 ## Contribution
 
 Contributions are welcome: create an [issue](https://github.com/Trilarion/lark-tester/issues) or a pull
