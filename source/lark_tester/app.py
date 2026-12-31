@@ -447,7 +447,8 @@ class SettingsWindow(QtWidgets.QWidget):
 
         self.lark_propagate_positions = QtWidgets.QCheckBox()
         self.lark_propagate_positions.setChecked(settings['options.lark.propagate_positions'])
-        self.lark_propagate_positions.setToolTip('If checked, tree nodes get line/column information (tree.meta).')
+        self.lark_propagate_positions.setToolTip('If checked, tree nodes get line/column information (tree.meta). '
+                                                 'Then the collapsible tree also knows the exact text of a rule.')
 
         self.show_tree_view = QtWidgets.QCheckBox()
         self.show_tree_view.setChecked(settings['options.lark.tree_view'])
@@ -862,17 +863,40 @@ class SearchWidget(QtWidgets.QWidget):
             super().keyPressEvent(e)
 
 
+#: item data role of the range (start and end position in the parsed text) of a node, None if unknown
+source_role = QtCore.Qt.ItemDataRole.UserRole
+
+
+def _source_range(positions: object) -> tuple[int, int] | None:
+    """
+    The range of a token or of the meta information of a rule, None if it has none or is empty.
+    """
+    start, end = getattr(positions, 'start_pos', None), getattr(positions, 'end_pos', None)
+    return (start, end) if start is not None and end is not None and start < end else None
+
+
 def _tree_item(node: lark.Tree[Any] | lark.Token | None) -> QtGui.QStandardItem:
     """
     Build a row for a rule and its children, a token or a missing optional value.
     """
     if isinstance(node, lark.Tree):
         item = QtGui.QStandardItem(str(node.data))
+        ranges = []
         for child in node.children:
-            item.appendRow(_tree_item(child))
+            child_item = _tree_item(child)
+            item.appendRow(child_item)
+            if child_item.data(source_role):
+                ranges.append(child_item.data(source_role))
+        # exact with propagate_positions, otherwise derived from the children (without filtered tokens)
+        source_range = _source_range(node.meta)
+        if source_range is None and ranges:
+            source_range = min(x[0] for x in ranges), max(x[1] for x in ranges)
+        item.setData(source_range, source_role)
         return item
     if isinstance(node, lark.Token):
-        return QtGui.QStandardItem(f'{node.type}: {str(node)!r}')
+        item = QtGui.QStandardItem(f'{node.type}: {str(node)!r}')
+        item.setData(_source_range(node), source_role)
+        return item
     return QtGui.QStandardItem('None')
 
 
@@ -920,6 +944,12 @@ class MainWindow(QtWidgets.QWidget):
         self.parsed_tree.setModel(self.parsed_model)
         self.parsed_tree.header().setStretchLastSection(False)
         self.parsed_tree.header().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        # the current index is not sufficient, Qt also sets it when the tree gets the focus
+        self.parsed_tree.selectionModel().selectionChanged.connect(self.show_node_source)
+        self.parsed_tree.clicked.connect(self.show_node_source)  # also if it is selected already
+        self.parsed_tree.doubleClicked.connect(self._node_double_clicked)
+        self._parsed_content: tuple[TextEdit, str] | None = None  # test content the tree belongs to
+        self._following_node = False  # True while a node changes the test content tab
         self.parsed_stack = QtWidgets.QStackedWidget()
         self.parsed_stack.addWidget(self.parsed)
         self.parsed_stack.addWidget(self.parsed_tree)
@@ -1165,6 +1195,10 @@ class MainWindow(QtWidgets.QWidget):
             if event.type() == QtCore.QEvent.Type.FocusIn:
                 self._position_editor = None
                 self._update_position()
+            elif isinstance(event, QtGui.QKeyEvent) and event.type() == QtCore.QEvent.Type.KeyPress \
+                    and event.key() in (QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter):
+                self.go_to_node_source()
+                return True
         elif isinstance(watched, common.CodeEditor) and (
             event.type() == QtCore.QEvent.Type.FocusIn
             or (event.type() == QtCore.QEvent.Type.Show
@@ -1188,7 +1222,7 @@ class MainWindow(QtWidgets.QWidget):
         """
         The grammar, test content or a Lark option has changed, run after a short time without further changes (if enabled).
         """
-        if settings['options.lark.automatic_update']:
+        if settings['options.lark.automatic_update'] and not self._following_node:
             self.automatic_update_timer.start()
 
     def _automatic_update_due(self) -> None:
@@ -1218,6 +1252,8 @@ class MainWindow(QtWidgets.QWidget):
         if self._error:
             self._error[0].removeErrorMark()
             self._update_error()
+        for edit in self.contents:
+            edit.removeSourceMark()
         if not automatic:
             self._applied_transformer = self.transformer()
             self.set_outdated('')
@@ -1331,12 +1367,55 @@ class MainWindow(QtWidgets.QWidget):
         self.parsed_highlighter.lines = _pretty_styles(tree) if highlight else []
         self.parsed.setTextNoScroll(tree.pretty())
         self.parsed_model.clear()
+        self._parsed_content = (self.contents[self.content_tabs.currentIndex()], self.content())
         if settings['options.lark.tree_view']:
             self.parsed_model.appendRow(_tree_item(tree))
             self.parsed_tree.expandToDepth(1)
             self.parsed_stack.setCurrentWidget(self.parsed_tree)
         else:
             self.parsed_stack.setCurrentWidget(self.parsed)
+
+    def show_node_source(self, *_: object) -> tuple[TextEdit, int, int] | None:
+        """
+        Marks the text of the selected tree node in the test content and selects the tab the tree belongs to. The focus
+        stays in the tree.
+        :return: The edit, start and end of the text, None if there is nothing to mark.
+        """
+        indexes = self.parsed_tree.selectedIndexes()
+        if not indexes or self._parsed_content is None:
+            return None
+        edit, text = self._parsed_content
+        edit.removeSourceMark()
+        if edit.toPlainText() != text:
+            self.show_message('The test content has changed, press F5 to update the tree.')
+            return None
+        source_range = indexes[0].data(source_role)
+        if not source_range:
+            self.show_message('The position of this node is unknown.')
+            return None
+        self._following_node = True  # an automatic run would replace the tree
+        self.content_tabs.setCurrentWidget(edit)
+        self._following_node = False
+        start, end = source_range
+        edit.markSource(start, end)
+        return edit, start, end
+
+    def go_to_node_source(self) -> None:
+        """
+        Selects the text of the selected tree node and moves the focus there.
+        """
+        source = self.show_node_source()
+        if source:
+            edit, start, end = source
+            edit.setTextCursor(edit.textRange(start, end))
+            edit.setFocus()
+
+    def _node_double_clicked(self, index: QtCore.QModelIndex) -> None:
+        """
+        Goes to the text of a node without children, the others are expanded or collapsed by the tree.
+        """
+        if not self.parsed_model.hasChildren(index):
+            self.go_to_node_source()
 
     @staticmethod
     def error_html(text: str) -> str:
@@ -1351,6 +1430,7 @@ class MainWindow(QtWidgets.QWidget):
         Sets the content of the parsed output edit area to text printed in red and scrolls up.
         """
         self.parsed_model.clear()
+        self._parsed_content = None
         self.parsed_stack.setCurrentWidget(self.parsed)
         self.parsed_highlighter.lines = []  # keep the red color
         self.parsed.setPlainText('')

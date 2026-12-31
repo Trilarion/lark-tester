@@ -102,6 +102,10 @@ Enable **Collapsible parse tree** in the Lark settings and press F5 to browse ru
 Expand a rule to inspect its children. Ctrl+S in the tree saves the full indented text, even when
 branches are collapsed. Clear the setting and press F5 to return to the searchable text view.
 
+Select a node in the tree to highlight its text in the test content. Press Enter or double-click a
+token to go there. The text of a rule is only exact if **Propagate positions** is enabled; otherwise it
+is derived from the tokens in the tree and can miss, for example, brackets.
+
 The text view colors rule names, token values and missing optional values (`None`) differently. Clear
 **Highlight parse output** in the Lark settings and press F5 to show it in plain text.
 

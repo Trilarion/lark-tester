@@ -677,3 +677,79 @@ def test_printed_output_area(
     assert not window.search_area.isVisible()
     assert window._position_editor is not window.printed
     window.hide()
+
+
+def test_tree_nodes_show_their_source(
+    automatic_window: tuple[MainWindow, list[bool]], settings: dict[str, Any]
+) -> None:
+    window, runs = automatic_window
+    settings['options.lark.tree_view'] = True
+    window.show()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)
+    edit, tree = window.contents[0], window.parsed_tree
+    window.grammars[0].setPlainText('start: item+\nitem: NAME [NUMBER]\nNAME: /[a-z]+/\nNUMBER: /\\d+/\n%ignore /\\s+/')
+    edit.setPlainText('foo\nbar')
+    window.update.emit()
+
+    def marked() -> list[str]:
+        return [x.cursor.selectedText() for x in edit.source_selections]  # type: ignore[attr-defined]
+
+    def click(index: QtCore.QModelIndex, double: bool = False) -> None:
+        tree.scrollTo(index)
+        position = tree.visualRect(index).center()
+        QTest.mouseClick(tree.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=position)
+        if double:
+            QTest.mouseDClick(tree.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=position)
+
+    tree.setFocus()
+    assert not marked()  # only the focus is not sufficient
+
+    root = window.parsed_model.index(0, 0)
+    item = window.parsed_model.index(1, 0, root)
+    tree.expandAll()
+    click(item)
+    assert marked() == ['bar']
+    assert edit.cursorLineColumn() == (2, 1)
+    assert tree.hasFocus()
+    QTest.keyClick(tree, QtCore.Qt.Key.Key_Up)  # the None of the first item
+    assert not marked()
+    assert window.statusbar.currentMessage() == 'The position of this node is unknown.'
+    QTest.keyClick(tree, QtCore.Qt.Key.Key_Up)
+    assert marked() == ['foo']
+
+    # from another tab, without causing an automatic run
+    window.content_tabs.setCurrentIndex(1)
+    window.automatic_update_timer.stop()
+    click(item)
+    assert window.content_tabs.currentIndex() == 0
+    assert marked() == ['bar']
+    assert not window.automatic_update_timer.isActive()
+
+    # go there with Enter or a double click on a token, a double click on a rule only collapses it
+    QTest.keyClick(tree, QtCore.Qt.Key.Key_Return)
+    assert edit.hasFocus()
+    assert edit.textCursor().selectedText() == 'bar'
+    click(item, double=True)
+    assert tree.hasFocus()
+    assert not tree.isExpanded(item)
+    tree.expandAll()
+    click(window.parsed_model.index(0, 0, window.parsed_model.index(0, 0, root)), double=True)
+    assert edit.hasFocus()
+    assert edit.textCursor().selectedText() == 'foo'
+
+    # changed content
+    edit.setPlainText('foo\nbar baz')
+    window.automatic_update_timer.stop()
+    assert not marked()
+    click(item)
+    assert not marked()
+    assert window.statusbar.currentMessage().startswith('The test content has changed')
+
+    window.update.emit()
+    click(window.parsed_model.index(0, 0))
+    assert edit.source_selections
+    window.update.emit()
+    assert not marked()
+    assert not runs
+    window.hide()

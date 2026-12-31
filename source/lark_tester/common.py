@@ -80,18 +80,62 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
 
         self.updateLineNumberAreaWidth(0)
 
-        # search results and the error mark are both extra selections, of which there is only a single list
+        # search results, the error mark and the source mark are all extra selections, of which there is only a single list
         self.search_selections: list[QtWidgets.QTextEdit.ExtraSelection] = []
         self.error_selections: list[QtWidgets.QTextEdit.ExtraSelection] = []
         self.error_text = ''  # the text the error mark belongs to
-        self.textChanged.connect(self.removeOutdatedErrorMark)
+        self.source_selections: list[QtWidgets.QTextEdit.ExtraSelection] = []
+        self.source_text = ''  # the text the source mark belongs to
+        self.textChanged.connect(self.removeOutdatedMarks)
 
     def setSearchSelections(self, selections: list[QtWidgets.QTextEdit.ExtraSelection]) -> None:
         """
-        Shows search results in addition to an error mark.
+        Shows search results in addition to the marks.
         """
         self.search_selections = selections
-        self.setExtraSelections(self.error_selections + self.search_selections)
+        self.updateExtraSelections()
+
+    def updateExtraSelections(self) -> None:
+        """
+        Shows the marks and search results, later ones are drawn on top.
+        """
+        self.setExtraSelections(self.source_selections + self.error_selections + self.search_selections)
+
+    def textRange(self, start: int, end: int) -> QtGui.QTextCursor:
+        """
+        A cursor that selects a part of the text, moving end first. The positions count Unicode code points like Lark.
+        """
+        text = self.toPlainText()
+        first, last = (len(text[:x].encode('utf-16-le')) // 2 for x in (start, end))
+        cursor = QtGui.QTextCursor(self.document())
+        cursor.setPosition(last)
+        cursor.setPosition(first, QtGui.QTextCursor.MoveMode.KeepAnchor)
+        return cursor
+
+    def markSource(self, start: int, end: int) -> None:
+        """
+        Marks a part of the text (see textRange()) and scrolls to its start. Replaces an existing mark.
+        """
+        selection = QtWidgets.QTextEdit.ExtraSelection()
+        cursor = self.textRange(start, end)
+        selection.cursor = cursor  # type: ignore[attr-defined]  # missing in the PySide6 stubs
+        selection.format = createTextCharFormat(  # type: ignore[attr-defined]
+            background_color='#1f4a75' if is_dark() else '#c4dcff')
+        self.source_selections = [selection]
+        self.source_text = self.toPlainText()
+        self.updateExtraSelections()
+        # only the text cursor makes the editor scroll
+        text_cursor = self.textCursor()
+        text_cursor.setPosition(cursor.position())
+        self.setTextCursor(text_cursor)
+
+    def removeSourceMark(self) -> None:
+        """
+        Removes the source mark, if there is one.
+        """
+        if self.source_selections:
+            self.source_selections = []
+            self.updateExtraSelections()
 
     def markError(self, line: int, column: int | None, length: int) -> None:
         """
@@ -124,7 +168,7 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
             selection.format = char_format  # type: ignore[attr-defined]
             self.error_selections.append(selection)
         self.error_text = self.toPlainText()
-        self.setSearchSelections(self.search_selections)
+        self.updateExtraSelections()
 
     def hasErrorMark(self) -> bool:
         """
@@ -138,15 +182,17 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
         """
         if self.error_selections:
             self.error_selections = []
-            self.setSearchSelections(self.search_selections)
+            self.updateExtraSelections()
 
-    def removeOutdatedErrorMark(self) -> None:
+    def removeOutdatedMarks(self) -> None:
         """
-        Removes the error mark if the text is another one. The signal textChanged alone does not tell this, it is also
+        Removes the marks if the text is another one. The signal textChanged alone does not tell this, it is also
         emitted for changes of the highlighting.
         """
         if self.error_selections and self.toPlainText() != self.error_text:
             self.removeErrorMark()
+        if self.source_selections and self.toPlainText() != self.source_text:
+            self.removeSourceMark()
 
     def linePosition(self, line: int, column: int) -> int | None:
         """

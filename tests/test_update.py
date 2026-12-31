@@ -486,3 +486,52 @@ def test_long_printed_output_is_cut(settings: dict[str, Any], make_window: Facto
     text, _, note = window.printed.partition('\n')
     assert text == 'x' * app.maximal_printed_length
     assert note == '... (cut, 200001 characters in total)'
+
+
+def node_texts(tree: Tree[Any], text: str) -> list[tuple[str, str | None]]:
+    """Name and source text of all rows of the collapsible tree."""
+    result: list[tuple[str, str | None]] = []
+
+    def visit(item: Any) -> None:
+        source = item.data(app.source_role)
+        result.append((item.text(), text[source[0]:source[1]] if source else None))
+        for row in range(item.rowCount()):
+            visit(item.child(row))
+
+    visit(app._tree_item(tree))
+    return result
+
+
+@pytest.mark.parametrize('parser', app.lark_parsers)
+@pytest.mark.parametrize('exact', [True, False])
+def test_source_of_tree_nodes(parser: str, exact: bool) -> None:
+    grammar = r'''
+start: item+ empty
+item: "[" [NAME] pair* "]"
+pair: NAME "=" NAME
+empty:
+NAME: /[^\s=\[\]]+/
+%ignore /\s+/'''
+    text = '[]\n[ \U0001f600 b=c ]'
+    parsed = app.Lark(grammar, parser=parser, propagate_positions=exact).parse(text)  # type: ignore[arg-type]
+
+    assert node_texts(parsed, text) == [
+        ('start', text if exact else '\U0001f600 b=c'),
+        ('item', '[]' if exact else None),
+        ('None', None),
+        ('item', '[ \U0001f600 b=c ]' if exact else '\U0001f600 b=c'),
+        ("NAME: '\U0001f600'", '\U0001f600'),
+        ('pair', 'b=c'),
+        ("NAME: 'b'", 'b'),
+        ("NAME: 'c'", 'c'),
+        ('empty', None),
+    ]
+
+
+def test_source_of_ambiguous_node() -> None:
+    parser = app.Lark('start: a | b\na: "x" C\nb: "x" C\nC: "y"', ambiguity='explicit', propagate_positions=True)
+
+    texts = node_texts(parser.parse('xy'), 'xy')
+
+    assert texts[0] == ('_ambig', 'xy')
+    assert texts.count(("C: 'y'", 'y')) == 2

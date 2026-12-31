@@ -14,7 +14,8 @@ A single run (the `update()` function in [app.py](../source/lark_tester/app.py))
    settings (parser, lexer, ambiguity, starting rule, `maybe_placeholders`,
    `propagate_positions`). Relative imports are resolved from the folder of the grammar file. The
    active test content tab is parsed and the tree is shown with `Tree.pretty()` by default. The optional collapsible view displays the same result in a
-   `QTreeView` with rule names, token types and values, and `None` placeholders. Parse errors
+   `QTreeView` with rule names, token types and values, and `None` placeholders. Its items contain the
+   range of the node in the test content, which is marked when a node is selected. Parse errors
    appear in red in the text view and skip the transform stage. Creating the parser and parsing are
    separate steps, so an error belongs either to the grammar or to the test content.
 2. **Transform.** The active transformer text is executed with `exec` in a fresh namespace that is

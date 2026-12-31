@@ -528,3 +528,27 @@ def test_error_mark_and_search_results_are_independent(qapp: QtWidgets.QApplicat
 
     edit.markError(9, 1, 1)
     assert not edit.hasErrorMark()
+
+
+def test_source_mark(qapp: QtWidgets.QApplication, settings: dict[str, Any]) -> None:
+    edit = app.TextEdit('content', lambda _: None)
+    edit.setPlainText('\U0001f600\nab ab')
+    search = app.SearchWidget()
+    search.start_search(edit)
+    search.edit.setText('ab')
+    edit.markError(2, 1, 1)
+
+    edit.markSource(2, 4)
+    edit.markSource(5, 7)  # replaces the other one
+    marked = [x.cursor.selectedText() for x in edit.source_selections]  # type: ignore[attr-defined]
+    assert marked == ['ab']
+    assert edit.cursorLineColumn() == (2, 4)
+    assert not edit.textCursor().hasSelection()
+    assert len(edit.extraSelections()) == 1 + 2 + 2
+
+    edit.removeSourceMark()
+    assert edit.hasErrorMark()
+    assert len(edit.extraSelections()) == 4
+    edit.markSource(2, 4)
+    edit.insertPlainText('x')
+    assert not edit.source_selections
