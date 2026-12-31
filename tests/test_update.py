@@ -408,3 +408,81 @@ def test_endless_recursion_message_is_short(settings: dict[str, Any], make_windo
 
     assert window.transformed_error.count('called from') == 3
     assert window.transformed_error.endswith(', called from ...')
+
+
+@pytest.mark.parametrize(('grammar', 'content', 'transformer', 'stages'), [
+    ('start: "a"', 'a', PASSING_TRANSFORMER, ['compile', 'parse', 'transform']),
+    ('start: "a"', 'a', 'x = y', ['compile', 'parse']),
+    ('start: "a"', 'b', PASSING_TRANSFORMER, ['compile']),
+    ('start: foo', 'a', PASSING_TRANSFORMER, []),
+])
+def test_times_of_completed_stages(
+    settings: dict[str, Any], make_window: Factory, grammar: str, content: str, transformer: str, stages: list[str]
+) -> None:
+    window = make_window(grammar, content, transformer)
+    window.times = [('old', 1.0)]
+
+    app.update(window)
+
+    assert [name for name, _ in window.times] == stages
+    assert all(seconds > 0 for _, seconds in window.times)
+
+
+@pytest.mark.parametrize(('seconds', 'expected'), [
+    (0.00004, '0.0 ms'), (0.0025, '2.5 ms'), (0.0171, '17 ms'), (0.5, '500 ms'), (1.25, '1.2 s'), (61, '61.0 s'),
+])
+def test_format_duration(seconds: float, expected: str) -> None:
+    assert app.format_duration(seconds) == expected
+
+
+PRINTING_TRANSFORMER = '''import sys
+print('loaded')
+class MyTransformer(Transformer):
+    def start(self, items):
+        print('start')
+        print('problem', file=sys.stderr)
+        return {}
+'''
+
+
+def test_printed_output_is_captured(
+    settings: dict[str, Any], make_window: Factory, capsys: pytest.CaptureFixture[str]
+) -> None:
+    window = make_window('start: "a"', 'a', PRINTING_TRANSFORMER.format('"done"'))
+    app.update(window)
+    assert window.transformed == 'done'
+    assert window.printed == 'loaded\nstart\nproblem\n'
+
+    # the output before an error is kept
+    window.transformer_text = PRINTING_TRANSFORMER.format('1/0')
+    app.update(window)
+    assert window.transformed_error
+    assert window.printed == 'loaded\nstart\nproblem\n'
+    assert capsys.readouterr() == ('', '')
+
+    print('visible again')
+    assert capsys.readouterr().out == 'visible again\n'
+
+
+def test_failed_parse_clears_printed_output_only_if_requested(settings: dict[str, Any], make_window: Factory) -> None:
+    window = make_window('start: "a"', 'a', PRINTING_TRANSFORMER.format('"done"'))
+    app.update(window)
+    printed, times = window.printed, window.times
+
+    window.content_text = 'b'
+    app.update(window, automatic=True)
+    assert (window.printed, window.times) == (printed, times)
+
+    app.update(window)
+    assert window.printed == ''
+    assert len(window.times) == 1
+
+
+def test_long_printed_output_is_cut(settings: dict[str, Any], make_window: Factory) -> None:
+    window = make_window('start: "a"', 'a', f'print("x" * 200_000)\n{PASSING_TRANSFORMER}')
+
+    app.update(window)
+
+    text, _, note = window.printed.partition('\n')
+    assert text == 'x' * app.maximal_printed_length
+    assert note == '... (cut, 200001 characters in total)'

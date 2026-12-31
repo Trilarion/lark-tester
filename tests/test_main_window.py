@@ -633,3 +633,47 @@ def test_transformer_error_is_only_marked_in_the_executed_text(
     assert 'ZeroDivisionError in line 2' in window.transformed.toPlainText()
     assert not edit.hasErrorMark()
     assert window.error_label.text() == ''
+
+
+def test_printed_output_area(
+    automatic_window: tuple[MainWindow, list[bool]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _ = automatic_window
+    window.show()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)
+    assert not window.printed_groupbox.isVisible()
+    assert window.times_label.text().startswith('Compile ')
+    assert ', parse ' in window.times_label.text() and ', transform ' in window.times_label.text()
+
+    silent = window.transformers[0].toPlainText()
+    window.transformers[0].setPlainText('print("hello")\n' + silent)
+    window.update.emit()
+    assert window.printed_groupbox.isVisible()
+    assert window.printed.toPlainText() == 'hello\n'
+    assert window.transformed.toPlainText() == 'old'
+
+    # search and save like in the other outputs
+    window.printed.setFocus()
+    window.search_action()
+    window.search_area.edit.setText('ell')
+    assert window.search_area.count_label.text() == '1 match'
+    window.printed.setFocus()
+    target = tmp_path / 'printed.txt'
+    monkeypatch.setattr(QtWidgets.QFileDialog, 'getSaveFileName', lambda *a, **k: (str(target), ''))
+    window.save_action()
+    assert target.read_text(encoding='utf-8') == 'hello\n'
+
+    # a failed automatic run keeps it
+    window.contents[0].setPlainText('b')
+    wait_for_timer(window)
+    assert window.printed_groupbox.isVisible()
+
+    # hiding it ends the search in it
+    window.contents[0].setPlainText('a')
+    window.transformers[0].setPlainText(silent)
+    window.update.emit()
+    assert not window.printed_groupbox.isVisible()
+    assert not window.search_area.isVisible()
+    assert window._position_editor is not window.printed
+    window.hide()

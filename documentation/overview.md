@@ -21,7 +21,10 @@ A single run (the `update()` function in [app.py](../source/lark_tester/app.py))
    seeded with `Lark`, `Transformer`, `Discard` and `v_args`. It must define a class
    `MyTransformer`, which is applied to the parse tree. Lists, tuples and dicts are shown one
    entry per line, anything else via `str()`. Errors are shown in the transformed output, with the
-   lines of the transformer taken from the traceback.
+   lines of the transformer taken from the traceback. Standard output and standard error are
+   redirected during this stage and shown in an area of their own.
+
+The run times of the completed stages are shown in the status bar.
 
 `lark_error_position()` and `transformer_error()` determine the position of an error (if known). The
 main window marks it in the editor and links to it in the status bar.
@@ -67,7 +70,7 @@ The settings window (Lark group) offers:
 
 The window is split into columns. The editable areas are the grammar, transformer and test content
 tabs (four tabs each, selectable with Ctrl+1 to Ctrl+4). Next to them are the read-only parsed and
-transformed outputs, plus a message line. Each editable tab can be loaded from and saved to a
+transformed outputs (with the printed output of the transformer below, if any), plus a message line. Each editable tab can be loaded from and saved to a
 file. A star marks tabs with unsaved changes, which are handled according to the save preference in
 the settings when closing.
 

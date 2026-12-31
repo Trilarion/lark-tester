@@ -36,6 +36,8 @@ class StubWindow:
         self.applied_transformer_text = ''
         self.outdated = ''
         self.error_position: app.ErrorPosition | None = None
+        self.printed = ''
+        self.times: list[tuple[str, float]] = []
 
     def prepare_run(self, automatic: bool) -> None:
         self.error_position = None
@@ -72,6 +74,12 @@ class StubWindow:
 
     def set_transformed_error(self, text: str) -> None:
         self.transformed_error = text
+
+    def set_printed(self, text: str) -> None:
+        self.printed = text
+
+    def set_times(self, times: list[tuple[str, float]]) -> None:
+        self.times = times
 
     def show_message(self, text: str) -> None:
         self.messages.append(text)

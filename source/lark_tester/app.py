@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import sys
 import os
+import contextlib
 import html
+import io
+import time
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -31,6 +34,7 @@ lark_lexer_names = ('Auto (contextual for LALR, dynamic for Earley)', 'Basic (LA
 lark_ambiguities = ('resolve', 'explicit')  # only used by the Earley parser
 lark_ambiguity_names = ('Resolve (choose one derivation)', 'Explicit (show all derivations as _ambig nodes)')
 transformed_format_names = ('Simple (one line per item)', 'Python structure (indented)')
+maximal_printed_length = 100_000  # characters, longer output of the transformer is cut
 transformed_width = 80  # line width of the Python structure format
 color_schemes = (None, QtCore.Qt.ColorScheme.Light, QtCore.Qt.ColorScheme.Dark)  # None: scheme of the system
 color_scheme_names = ('System', 'Light', 'Dark')
@@ -44,7 +48,7 @@ error_color = 'red'
 error_color_dark = '#ff7b72'
 
 #: modes of the read-only output displays
-DisplayMode: TypeAlias = Literal['parsed', 'transformed']
+DisplayMode: TypeAlias = Literal['parsed', 'transformed', 'printed']
 #: modes of the editable text edits
 EditMode: TypeAlias = Literal['grammar', 'transformer', 'content']
 
@@ -92,7 +96,7 @@ settings: dict[str, Any]
 class TextDisplay(common.CodeEditor):
     """
     A text display that can store text to file.
-    The mode is one of ('parsed', 'transformed').
+    The mode is one of ('parsed', 'transformed', 'printed').
     """
 
     def __init__(self, mode: DisplayMode) -> None:
@@ -100,7 +104,7 @@ class TextDisplay(common.CodeEditor):
         Initializes the widget. Sets the mode.
         """
         super().__init__(settings['options.edit.show_line_numbers'])
-        if mode not in ('parsed', 'transformed'):
+        if mode not in ('parsed', 'transformed', 'printed'):
             raise RuntimeError('unknown mode')
         self.mode = mode
 
@@ -933,6 +937,21 @@ class MainWindow(QtWidgets.QWidget):
         l.addWidget(self.transformed)
         transformed_groupbox.setLayout(l)
 
+        # output of print() in the transformer, only visible if there is any
+        self.printed_groupbox = QtWidgets.QGroupBox('Printed output')
+        self.printed = TextDisplay('printed')
+        self.printed.setReadOnly(True)
+        self.printed.setTextInteractionFlags(self.transformed.textInteractionFlags())
+        self._set_up_editor(self.printed)
+        l = QtWidgets.QVBoxLayout(self.printed_groupbox)
+        l.addWidget(self.printed)
+        self.printed_groupbox.hide()
+        right_splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
+        right_splitter.addWidget(transformed_groupbox)
+        right_splitter.addWidget(self.printed_groupbox)
+        right_splitter.setStretchFactor(0, 2)
+        right_splitter.setStretchFactor(1, 1)
+
         # help window
         self.help_window = QtWidgets.QTextEdit(self)
         self.help_window.setWindowTitle('Help')
@@ -1037,6 +1056,9 @@ class MainWindow(QtWidgets.QWidget):
         self.statusbar.addPermanentWidget(self.error_label)
         self.note_label = QtWidgets.QLabel()
         self.statusbar.addPermanentWidget(self.note_label)
+        self.times_label = QtWidgets.QLabel()
+        self.times_label.setToolTip('Run times of the last run, without displaying the results')
+        self.statusbar.addPermanentWidget(self.times_label)
         self.statusbar.addPermanentWidget(self.position_button)
 
         # wrap grammar, transformer and content boxes in single widget
@@ -1052,7 +1074,7 @@ class MainWindow(QtWidgets.QWidget):
         self.column_splitter = QtWidgets.QSplitter()
         self.column_splitter.addWidget(self.left_splitter)
         self.column_splitter.addWidget(parsed_groupbox)
-        self.column_splitter.addWidget(transformed_groupbox)
+        self.column_splitter.addWidget(right_splitter)
         sz = settings['window.splitter.columns.size']
         if sz:
             self.column_splitter.setSizes(sz)
@@ -1347,6 +1369,26 @@ class MainWindow(QtWidgets.QWidget):
         self.transformed.setPlainText('')
         self.transformed.appendHtml(self.error_html(text))
 
+    def set_printed(self, text: str) -> None:
+        """
+        Sets the text printed by the transformer. The area is hidden if there is none.
+        """
+        self.printed.setTextNoScroll(text)
+        if not text:
+            # do not leave the search or the position display behind in a hidden area
+            if self.search_area.isVisible() and self.search_area.target is self.printed:
+                self.search_area.reset_and_hide()
+            if self._position_editor is self.printed:
+                self._position_editor = self.transformed
+                self._update_position()
+        self.printed_groupbox.setVisible(bool(text))
+
+    def set_times(self, times: list[tuple[str, float]]) -> None:
+        """
+        Shows the run times (name and seconds) of the completed stages in the status bar.
+        """
+        self.times_label.setText(', '.join(f'{name} {format_duration(seconds)}' for name, seconds in times).capitalize())
+
     def show_message(self, text: str) -> None:
         """
         Shows temporarily a message in the status bar.
@@ -1502,6 +1544,8 @@ class _UpdateWindow(Protocol):
     def set_parsed_error(self, text: str) -> None: ...
     def set_transformed(self, text: str) -> None: ...
     def set_transformed_error(self, text: str) -> None: ...
+    def set_printed(self, text: str) -> None: ...
+    def set_times(self, times: list[tuple[str, float]]) -> None: ...
     def show_message(self, text: str) -> None: ...
 
 
@@ -1571,6 +1615,16 @@ def transformer_error(error: BaseException, text: str) -> tuple[str, ErrorPositi
     return message, _error_position('transformer', text, frames[0].lineno or 1, None)
 
 
+def format_duration(seconds: float) -> str:
+    """
+    Text of a duration in milliseconds, from one second on in seconds.
+    """
+    if seconds >= 1:
+        return f'{seconds:.1f} s'
+    milliseconds = seconds * 1000
+    return f'{milliseconds:.0f} ms' if milliseconds >= 10 else f'{milliseconds:.1f} ms'
+
+
 def format_transformed(result: object, structured: bool) -> str:
     """
     Text of a transformer result, which can be any Python object.
@@ -1596,14 +1650,13 @@ def update(main_window: _UpdateWindow, automatic: bool = False) -> None:
     :param main_window: The main window to retrieve and set text.
     :param automatic: True if not requested by the user. Then a failed parse keeps the output and marks it as outdated.
     """
-    # TODO time execution of parsing and transforming and display as message
-
     main_window.prepare_run(automatic)
 
     # first the parse
     grammar = main_window.grammar()
     content = main_window.content()
     source: Literal['grammar', 'content'] = 'grammar'
+    times: list[tuple[str, float]] = []  # name and duration of the completed stages
     try:
         options: dict[str, Any] = {
             'start': settings['options.lark.starting_rule'],
@@ -1617,9 +1670,13 @@ def update(main_window: _UpdateWindow, automatic: bool = False) -> None:
         if options['parser'] == 'earley':
             # ambiguity is only supported by the Earley parser
             options['ambiguity'] = lark_ambiguities[settings['options.lark.ambiguity']]
+        start = time.perf_counter()
         parser = Lark(grammar, **options)
+        times.append(('compile', time.perf_counter() - start))
         source = 'content'
+        start = time.perf_counter()
         parsed_tree = parser.parse(content)
+        times.append(('parse', time.perf_counter() - start))
     except Exception as e:
         position = lark_error_position(e, source, grammar if source == 'grammar' else content)
         if position:
@@ -1633,29 +1690,41 @@ def update(main_window: _UpdateWindow, automatic: bool = False) -> None:
 
         # no need to transform
         main_window.set_transformed('')
+        main_window.set_printed('')
+        main_window.set_times(times)
         return
     main_window.set_outdated('')
     main_window.set_parsed(parsed_tree)
 
     # then transform
     transformer = main_window.applied_transformer()
+    printed = io.StringIO()
     try:
         # the code runs in its own namespace (fresh for every run), so it can neither clobber the application's globals
         # nor leave a MyTransformer behind that a later run would pick up
         # TODO maybe sanitize or other security checks
         namespace: dict[str, Any] = {'Lark': Lark, 'Transformer': Transformer, 'Discard': Discard, 'v_args': v_args}
-        exec(compile(transformer, transformer_file_name, 'exec'), namespace)
-        if 'MyTransformer' not in namespace:
-            raise NameError("the transformer code must define a class 'MyTransformer'")
-        transformed_object = namespace['MyTransformer']().transform(parsed_tree)
         structured = settings['options.lark.transformed_format'] == 1
-        main_window.set_transformed(format_transformed(transformed_object, structured))
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+            start = time.perf_counter()
+            exec(compile(transformer, transformer_file_name, 'exec'), namespace)
+            if 'MyTransformer' not in namespace:
+                raise NameError("the transformer code must define a class 'MyTransformer'")
+            transformed_object = namespace['MyTransformer']().transform(parsed_tree)
+            times.append(('transform', time.perf_counter() - start))
+            transformed_text = format_transformed(transformed_object, structured)  # can call code of the transformer
+        main_window.set_transformed(transformed_text)
     except (Exception, SystemExit) as e:  # sys.exit() in the transformer must not close the application
         message, position = transformer_error(e, transformer)
         main_window.set_transformed_error(message)
         if position:
             main_window.set_error_position(position)
         main_window.show_message('Exception during transform')
+    printed_text = printed.getvalue()
+    if len(printed_text) > maximal_printed_length:
+        printed_text = printed_text[:maximal_printed_length] + '\n... (cut, {} characters in total)'.format(len(printed_text))
+    main_window.set_printed(printed_text)
+    main_window.set_times(times)
 
 
 def load_icon(name: str) -> QtGui.QIcon:

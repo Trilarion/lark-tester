@@ -54,6 +54,15 @@ The status bar shows the cursor's line and column in the active editor or output
 Click the position or press Ctrl+G and enter `12:5` to jump to line 12, column 5. Enter just `12`
 to go to the start of that line. Wrapped lines keep their original line and column numbers. The collapsible parse tree has no text cursor, so it shows "Tree view" instead.
 
+### Printed output and run times
+
+Text that the transformer prints with `print()` appears in the area *Printed output* below the
+transformed result, not in the console. The area is only visible if something was printed. Text printed
+before an error is shown too, very long output is cut.
+
+The status bar shows how long it took to compile the grammar, to parse and to transform. If a stage
+fails, only the completed ones are shown.
+
 ### Unsaved changes
 
 A star after the number of a tab (`1*`) marks unsaved changes. To create a variant of a file, save it
