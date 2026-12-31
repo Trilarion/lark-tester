@@ -70,6 +70,12 @@ branches are collapsed. Clear the setting and press F5 to return to the searchab
 The text view colors rule names, token values and missing optional values (`None`) differently. Clear
 **Highlight parse output** in the Lark settings and press F5 to show it in plain text.
 
+Enable **Parse automatically after changes** in the Lark settings to run shortly after you stop
+editing the grammar or test content, or after switching their tabs. If parsing fails, the previous
+output stays and the status bar shows "Output outdated"; press F5 to see the full error. Changes of
+the transformer are never executed automatically: press F5 to apply them. Until then, automatic runs
+use the transformer of the last F5 run (or of the start-up run).
+
 ## Contribution
 
 Contributions are welcome: create an [issue](https://github.com/Trilarion/lark-tester/issues) or a pull

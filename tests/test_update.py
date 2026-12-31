@@ -204,3 +204,46 @@ def test_transformer_namespace_is_isolated(settings: dict[str, Any], make_window
     assert window.transformed_error.startswith('NameError:')
     assert not hasattr(app, 'MyTransformer')
     assert app.settings is settings  # transformer code cannot clobber application globals
+
+
+PASSING_TRANSFORMER = 'class MyTransformer(Transformer):\n    start = lambda self, _: "done"\n'
+
+
+def test_failed_automatic_parse_keeps_output_until_success(settings: dict[str, Any], make_window: Factory) -> None:
+    window = make_window('start: "a"', 'a', PASSING_TRANSFORMER)
+    app.update(window)
+    parsed = window.parsed
+
+    window.content_text = 'b'
+    app.update(window, automatic=True)
+
+    assert window.outdated == 'UnexpectedCharacters'
+    assert (window.parsed, window.transformed) == (parsed, 'done')
+    assert not window.parsed_error
+    assert not window.messages
+
+    window.content_text = 'a'
+    app.update(window, automatic=True)
+
+    assert not window.outdated
+
+
+def test_requested_run_shows_the_error_of_a_failed_automatic_run(settings: dict[str, Any], make_window: Factory) -> None:
+    window = make_window('start: "a"', 'b', PASSING_TRANSFORMER)
+    app.update(window, automatic=True)
+    assert window.outdated
+
+    app.update(window)
+
+    assert not window.outdated
+    assert window.parsed_error.startswith('UnexpectedCharacters')
+
+
+def test_automatic_run_shows_transform_error(settings: dict[str, Any], make_window: Factory) -> None:
+    window = make_window('start: "a"', 'a', '')
+
+    app.update(window, automatic=True)
+
+    assert window.parsed
+    assert window.transformed_error.startswith('NameError')
+    assert not window.outdated

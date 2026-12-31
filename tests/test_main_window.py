@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -327,3 +329,107 @@ def test_close_event_does_not_touch_project_settings_file(
     after = project_settings.read_bytes() if project_settings.exists() else None
     assert after == before
     window.deleteLater()
+
+
+@pytest.fixture
+def automatic_window(
+    qapp: QtWidgets.QApplication, isolated_app_globals: Path, settings: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[MainWindow, list[bool]]]:
+    """A window with a short delay, connected like in `__main__`, after a requested run; records the automatic runs."""
+    monkeypatch.setattr(app, 'automatic_update_delay', 50)
+    settings['options.lark.automatic_update'] = True
+    window = MainWindow()
+    window.grammars[0].setPlainText('start: "a"+')
+    window.contents[0].setPlainText('a')
+    window.transformers[0].setPlainText('class MyTransformer(Transformer):\n    start = lambda self, _: "old"')
+    runs: list[bool] = []
+    window.update.connect(partial(app.update, window))
+    window.automatic_update.connect(partial(app.update, window, automatic=True))
+    window.automatic_update.connect(lambda: runs.append(True))
+    window.update.emit()
+    yield window, runs
+    window.automatic_update_timer.stop()
+    window.deleteLater()
+
+
+def test_no_automatic_run_if_disabled(
+    automatic_window: tuple[MainWindow, list[bool]], settings: dict[str, Any]
+) -> None:
+    window, runs = automatic_window
+
+    # disabled while a run is pending
+    window.contents[0].setPlainText('aa')
+    settings['options.lark.automatic_update'] = False
+    QTest.qWait(200)
+    assert not runs
+
+    # disabled before the change
+    window.contents[0].setPlainText('a')
+    assert not window.automatic_update_timer.isActive()
+
+
+def test_quick_changes_cause_one_automatic_run(automatic_window: tuple[MainWindow, list[bool]]) -> None:
+    window, runs = automatic_window
+
+    window.contents[0].setPlainText('b')
+    window.grammars[0].setPlainText('start: "b"')
+    window.contents[0].setPlainText('bb')
+    QTest.qWait(200)
+
+    assert len(runs) == 1
+    assert window.note_label.text() == 'Output outdated: UnexpectedCharacters'
+    assert window.parsed.toPlainText().startswith('start')
+
+    window.contents[0].setPlainText('b')
+    QTest.qWait(200)
+
+    assert len(runs) == 2
+    assert window.note_label.text() == ''
+
+
+def test_switching_tabs_causes_automatic_run(automatic_window: tuple[MainWindow, list[bool]]) -> None:
+    window, runs = automatic_window
+
+    window.content_tabs.setCurrentIndex(1)
+    QTest.qWait(200)
+    window.grammar_tabs.setCurrentIndex(1)
+    QTest.qWait(200)
+
+    assert len(runs) == 2
+
+
+def test_changed_transformer_is_only_executed_on_request(automatic_window: tuple[MainWindow, list[bool]]) -> None:
+    window, runs = automatic_window
+    applied = window.transformers[0].toPlainText()
+
+    window.transformers[0].setPlainText(applied.replace('old', 'new'))
+    assert not window.automatic_update_timer.isActive()
+    assert window.note_label.text() == 'Transformer changed, press F5 to apply'
+
+    window.contents[0].setPlainText('aa')
+    QTest.qWait(200)
+    assert len(runs) == 1
+    assert window.transformed.toPlainText() == 'old'
+    assert window.note_label.text() == 'Transformer changed, press F5 to apply'
+
+    window.update.emit()
+    assert window.transformed.toPlainText() == 'new'
+    assert window.note_label.text() == ''
+
+
+def test_requested_run_and_closing_cancel_pending_automatic_run(
+    automatic_window: tuple[MainWindow, list[bool]], settings: dict[str, Any]
+) -> None:
+    window, runs = automatic_window
+
+    window.contents[0].setPlainText('aa')
+    assert window.automatic_update_timer.isActive()
+    window.update.emit()
+    assert not window.automatic_update_timer.isActive()
+
+    settings['options.edit.automatic_save_preference'] = 2  # don't ask
+    window.contents[0].setPlainText('a')
+    window.close()
+    assert not window.automatic_update_timer.isActive()
+    QTest.qWait(200)
+    assert not runs

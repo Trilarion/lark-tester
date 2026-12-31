@@ -32,6 +32,13 @@ class StubWindow:
         self.transformed = ''
         self.transformed_error = ''
         self.messages: list[str] = []
+        self.applied_transformer_text = ''
+        self.outdated = ''
+
+    def prepare_run(self, automatic: bool) -> None:
+        if not automatic:
+            self.applied_transformer_text = self.transformer_text
+            self.outdated = ''
 
     def grammar(self) -> str:
         return self.grammar_text
@@ -39,8 +46,11 @@ class StubWindow:
     def content(self) -> str:
         return self.content_text
 
-    def transformer(self) -> str:
-        return self.transformer_text
+    def applied_transformer(self) -> str:
+        return self.applied_transformer_text
+
+    def set_outdated(self, reason: str) -> None:
+        self.outdated = reason
 
     def set_parsed(self, tree: lark.Tree[Any]) -> None:
         self.parsed = tree.pretty()

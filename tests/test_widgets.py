@@ -284,6 +284,7 @@ def test_settings_window_close_stores_values(qapp: QtWidgets.QApplication, setti
     window.lark_start_rule_edit.setText('')  # empty rule must not overwrite the stored one
     window.lark_propagate_positions.setChecked(True)
     window.highlight_output.setChecked(False)
+    window.automatic_update.setChecked(True)
     window.edit_number_spaces.setValue(2)
     window.edit_automatic_save.setCurrentIndex(1)
 
@@ -294,6 +295,7 @@ def test_settings_window_close_stores_values(qapp: QtWidgets.QApplication, setti
     assert settings['options.lark.starting_rule'] == 'start'
     assert settings['options.lark.propagate_positions'] is True
     assert settings['options.lark.highlight_output'] is False
+    assert settings['options.lark.automatic_update'] is True
     assert settings['options.edit.tabs.replacement_spaces'] == 2
     assert settings['options.edit.automatic_save_preference'] == 1
 

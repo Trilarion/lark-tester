@@ -29,6 +29,7 @@ lark_ambiguities = ('resolve', 'explicit')  # only used by the Earley parser
 lark_ambiguity_names = ('Resolve (choose one derivation)', 'Explicit (show all derivations as _ambig nodes)')
 minimal_window_size = (1200, 800)
 number_tabs = 4
+automatic_update_delay = 700  # ms without further changes before an automatic run
 automatic_save_preferences = ['Ask for every open file', 'Always save', 'Never save']
 
 #: modes of the read-only output displays
@@ -51,6 +52,7 @@ default_settings: dict[str, Any] = {
     'options.lark.propagate_positions': False,
     'options.lark.tree_view': False,
     'options.lark.highlight_output': True,
+    'options.lark.automatic_update': False,
     'window.size.width': minimal_window_size[0],
     'window.size.height': minimal_window_size[1],
     'path.current': '',  # last used directory in file dialogs, set to the root path at start if missing or invalid
@@ -266,6 +268,9 @@ class SettingsWindow(QtWidgets.QWidget):
     Settings window.
     """
 
+    #: signal, the settings have been updated (when the window is closed)
+    changed = QtCore.Signal()
+
     def __init__(self, parent: QtWidgets.QWidget) -> None:
         """
         Sets up the settings window.
@@ -311,6 +316,11 @@ class SettingsWindow(QtWidgets.QWidget):
         self.highlight_output.setChecked(settings['options.lark.highlight_output'])
         self.highlight_output.setToolTip('Color rules and tokens in the text view on the next parse.')
 
+        self.automatic_update = QtWidgets.QCheckBox()
+        self.automatic_update.setChecked(settings['options.lark.automatic_update'])
+        self.automatic_update.setToolTip('Run shortly after changes of the grammar or test content. '
+                                         'Changes of the transformer still need F5.')
+
         l = QtWidgets.QFormLayout(lark_groupbox)
         l.addRow('Parser', self.lark_parser_combobox)
         l.addRow('Lexer', self.lark_lexer_combobox)
@@ -320,6 +330,7 @@ class SettingsWindow(QtWidgets.QWidget):
         l.addRow('Propagate positions', self.lark_propagate_positions)
         l.addRow('Collapsible parse tree', self.show_tree_view)
         l.addRow('Highlight parse output', self.highlight_output)
+        l.addRow('Parse automatically after changes', self.automatic_update)
 
         # edits group box
         edits_groupbox = QtWidgets.QGroupBox('Edit')
@@ -367,11 +378,13 @@ class SettingsWindow(QtWidgets.QWidget):
         settings['options.lark.propagate_positions'] = self.lark_propagate_positions.isChecked()
         settings['options.lark.tree_view'] = self.show_tree_view.isChecked()
         settings['options.lark.highlight_output'] = self.highlight_output.isChecked()
+        settings['options.lark.automatic_update'] = self.automatic_update.isChecked()
         settings['options.edit.tabs.replace'] = self.edit_replace_tabs.isChecked()
         settings['options.edit.tabs.replacement_spaces'] = self.edit_number_spaces.value()
         settings['options.edit.wrap_lines'] = self.edit_wrap_lines.isChecked()
         settings['options.edit.show_line_numbers'] = self.edit_show_line_numbers.isChecked()
         settings['options.edit.automatic_save_preference'] = self.edit_automatic_save.currentIndex()
+        self.changed.emit()
 
 
 class LarkHighlighter(QtGui.QSyntaxHighlighter):
@@ -677,6 +690,9 @@ class MainWindow(QtWidgets.QWidget):
     #: signal, update button has been pressed
     update = QtCore.Signal()  # type: ignore[assignment]  # intentionally shadows QWidget.update
 
+    #: signal, the grammar or test content has changed and an automatic run is due
+    automatic_update = QtCore.Signal()
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """
         Sets up the graphics view, the toolbar and the tracker rectangle.
@@ -878,6 +894,8 @@ class MainWindow(QtWidgets.QWidget):
         self.position_button.setToolTip('Go to line and column (Ctrl+G)')
         self.position_button.clicked.connect(self.go_to_position)
         QtGui.QShortcut(QtGui.QKeySequence('Ctrl+G'), self).activated.connect(self.go_to_position)
+        self.note_label = QtWidgets.QLabel()
+        self.statusbar.addPermanentWidget(self.note_label)
         self.statusbar.addPermanentWidget(self.position_button)
 
         # wrap grammar, transformer and content boxes in single widget
@@ -913,6 +931,22 @@ class MainWindow(QtWidgets.QWidget):
         self.parsed_tree.installEventFilter(self)
         self._update_position()
 
+        # automatic runs, every change restarts the timer
+        self._applied_transformer = ''  # transformer text of the last requested (not automatic) run
+        self._outdated_reason = ''
+        self.automatic_update_timer = QtCore.QTimer(self)
+        self.automatic_update_timer.setSingleShot(True)
+        self.automatic_update_timer.setInterval(automatic_update_delay)
+        self.automatic_update_timer.timeout.connect(self._automatic_update_due)
+        for edit in self.grammars + self.contents:
+            edit.textChanged.connect(self._schedule_automatic_update)
+        for tabs in (self.grammar_tabs, self.content_tabs):
+            tabs.currentChanged.connect(self._schedule_automatic_update)
+        for edit in self.transformers:
+            edit.textChanged.connect(self._update_note)
+        self.transformer_tabs.currentChanged.connect(self._update_note)
+        self.settings_window.changed.connect(self._update_note)
+
     def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
         """
         Track the last focused editor, or its replacement when switching tabs.
@@ -939,6 +973,54 @@ class MainWindow(QtWidgets.QWidget):
             return
         line, column = self._position_editor.cursorLineColumn()
         self.position_button.setText(f'Line {line}, Column {column}')
+
+    def _schedule_automatic_update(self, _index: int = 0) -> None:
+        """
+        The grammar or test content has changed, run after a short time without further changes (if enabled).
+        """
+        if settings['options.lark.automatic_update']:
+            self.automatic_update_timer.start()
+
+    def _automatic_update_due(self) -> None:
+        """
+        Requests the automatic run, unless the option has been disabled in the meantime.
+        """
+        if settings['options.lark.automatic_update']:
+            self.automatic_update.emit()
+
+    def _update_note(self, _index: int = 0) -> None:
+        """
+        Shows in the status bar why the output does not match the current input when using automatic runs.
+        """
+        notes = []
+        if self._outdated_reason:
+            notes.append(f'Output outdated: {self._outdated_reason}')
+        if settings['options.lark.automatic_update'] and self.transformer() != self._applied_transformer:
+            notes.append('Transformer changed, press F5 to apply')
+        self.note_label.setText(' | '.join(notes))
+
+    def prepare_run(self, automatic: bool) -> None:
+        """
+        A run starts. Only a requested run applies the current transformer text, an automatic one must not execute
+        code that is possibly still being typed.
+        """
+        self.automatic_update_timer.stop()
+        if not automatic:
+            self._applied_transformer = self.transformer()
+            self.set_outdated('')
+
+    def applied_transformer(self) -> str:
+        """
+        Retrieves the transformer text to execute, see prepare_run().
+        """
+        return self._applied_transformer
+
+    def set_outdated(self, reason: str) -> None:
+        """
+        Marks the output as outdated, or as up to date if the reason is empty.
+        """
+        self._outdated_reason = reason
+        self._update_note()
 
     def go_to_position(self) -> None:
         """
@@ -1127,13 +1209,16 @@ class MainWindow(QtWidgets.QWidget):
         except OSError as e:
             QtWidgets.QMessageBox.warning(self, 'Settings not saved', 'Could not write {}: {}'.format(settings_file, e))
 
+        self.automatic_update_timer.stop()
         event.accept()
 
 
 class _UpdateWindow(Protocol):
+    def prepare_run(self, automatic: bool) -> None: ...
     def grammar(self) -> str: ...
     def content(self) -> str: ...
-    def transformer(self) -> str: ...
+    def applied_transformer(self) -> str: ...
+    def set_outdated(self, reason: str) -> None: ...
     def set_parsed(self, tree: lark.Tree[Any]) -> None: ...
     def set_parsed_error(self, text: str) -> None: ...
     def set_transformed(self, text: str) -> None: ...
@@ -1141,12 +1226,15 @@ class _UpdateWindow(Protocol):
     def show_message(self, text: str) -> None: ...
 
 
-def update(main_window: _UpdateWindow) -> None:
+def update(main_window: _UpdateWindow, automatic: bool = False) -> None:
     """
     One complete Lark run.
     :param main_window: The main window to retrieve and set text.
+    :param automatic: True if not requested by the user. Then a failed parse keeps the output and marks it as outdated.
     """
     # TODO time execution of parsing and transforming and display as message
+
+    main_window.prepare_run(automatic)
 
     # first the parse
     grammar = main_window.grammar()
@@ -1166,6 +1254,9 @@ def update(main_window: _UpdateWindow) -> None:
         parser = Lark(grammar, **options)
         parsed_tree = parser.parse(content)
     except Exception as e:
+        if automatic:
+            main_window.set_outdated(type(e).__name__)
+            return
         main_window.set_parsed_error('{}: {}'.format(type(e).__name__, e))
         # main_window.set_parsed_error(traceback.format_exc())
         main_window.show_message('Exception during parse')
@@ -1173,10 +1264,11 @@ def update(main_window: _UpdateWindow) -> None:
         # no need to transform
         main_window.set_transformed('')
         return
+    main_window.set_outdated('')
     main_window.set_parsed(parsed_tree)
 
     # then transform
-    transformer = main_window.transformer()
+    transformer = main_window.applied_transformer()
     try:
         # the code runs in its own namespace (fresh for every run), so it can neither clobber the application's globals
         # nor leave a MyTransformer behind that a later run would pick up
@@ -1314,6 +1406,7 @@ if __name__ == '__main__':
     window = MainWindow()
     window.show()
     window.update.connect(partial(update, window))
+    window.automatic_update.connect(partial(update, window, automatic=True))
     window.update.emit()
 
     # start Qt app execution
