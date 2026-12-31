@@ -502,3 +502,29 @@ def test_save_with_another_name(
     assert suggested == [str(source)] * 2
     assert source.read_bytes() == b'a\n'
     assert other.read_bytes() == b'xa\n'
+
+
+def test_error_mark_and_search_results_are_independent(qapp: QtWidgets.QApplication, settings: dict[str, Any]) -> None:
+    edit = app.TextEdit('content', lambda _: None)
+    edit.setPlainText('ab\n\U0001f600 ab')
+    search = app.SearchWidget()
+    search.start_search(edit)
+    search.edit.setText('ab')
+
+    edit.markError(2, 3, 2)
+    marked = [x.cursor.selectedText() for x in edit.error_selections]  # type: ignore[attr-defined]
+    assert marked == ['\U0001f600 ab', 'ab']  # the line and the characters
+    assert len(edit.extraSelections()) == 4
+
+    search.edit.setText('')
+    assert len(edit.extraSelections()) == 2
+    search.edit.setText('ab')
+
+    edit.document().markContentsDirty(0, 1)  # like changed highlighting
+    assert edit.hasErrorMark()
+    edit.insertPlainText('x')
+    assert not edit.hasErrorMark()
+    assert len(edit.extraSelections()) == 2
+
+    edit.markError(9, 1, 1)
+    assert not edit.hasErrorMark()

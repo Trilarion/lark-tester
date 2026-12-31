@@ -10,6 +10,7 @@ import os
 import html
 import traceback
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import partial
 import json
 import pprint
@@ -46,6 +47,9 @@ error_color_dark = '#ff7b72'
 DisplayMode: TypeAlias = Literal['parsed', 'transformed']
 #: modes of the editable text edits
 EditMode: TypeAlias = Literal['grammar', 'transformer', 'content']
+
+edit_names: dict[EditMode, str] = {'grammar': 'grammar', 'transformer': 'transformer', 'content': 'test content'}
+transformer_file_name = '<transformer>'  # stands for the transformer text in tracebacks
 
 # default settings
 default_settings: dict[str, Any] = {
@@ -814,7 +818,7 @@ class SearchWidget(QtWidgets.QWidget):
         """
         if self.target is None:
             return
-        self.target.setExtraSelections(self.all_extra_selections + self.current_extra_selection)
+        self.target.setSearchSelections(self.all_extra_selections + self.current_extra_selection)
 
         count = len(self.all_extra_selections)
         self.button_previous.setEnabled(count > 0)
@@ -981,17 +985,21 @@ class MainWindow(QtWidgets.QWidget):
         action.triggered.connect(self.save_action)
         toolbar.addAction(action)
 
-        # save as action, in a menu of the save button
-        save_button = toolbar.widgetForAction(action)
-        assert isinstance(save_button, QtWidgets.QToolButton)
+        # save as action, in a menu next to the save button. The button for the menu has a text, because Qt draws the
+        # arrow of a button with a menu always in black.
+        self.save_menu_button = QtWidgets.QToolButton()
+        self.save_menu_button.setText('\u25be')
+        self.save_menu_button.setToolTip('More save options')
+        self.save_menu_button.setAutoRaise(True)
+        self.save_menu_button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        toolbar.addWidget(self.save_menu_button)
         action = QtGui.QAction('Save as...', self)
         action.setShortcut(QtGui.QKeySequence('Ctrl+Shift+S'))
         action.triggered.connect(self.save_as_action)
         self.addAction(action)  # the shortcut does not work if the action is only in the menu
-        menu = QtWidgets.QMenu(save_button)
-        menu.addAction(action)
-        save_button.setMenu(menu)
-        save_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.save_menu = QtWidgets.QMenu(self)
+        self.save_menu.addAction(action)
+        self.save_menu_button.clicked.connect(self.show_save_menu)
 
         # search action
         action = QtGui.QAction(load_icon('search'), 'Search (Ctrl + F)', self)
@@ -1022,6 +1030,11 @@ class MainWindow(QtWidgets.QWidget):
         QtGui.QShortcut(QtGui.QKeySequence('Ctrl+G'), self).activated.connect(self.go_to_position)
         QtGui.QShortcut(QtGui.QKeySequence('F3'), self).activated.connect(self.search_next)
         QtGui.QShortcut(QtGui.QKeySequence('Shift+F3'), self).activated.connect(self.search_previous)
+        QtGui.QShortcut(QtGui.QKeySequence('F8'), self).activated.connect(self.go_to_error)
+        self.error_label = QtWidgets.QLabel()
+        self.error_label.setToolTip('Go to the error (F8)')
+        self.error_label.linkActivated.connect(self.go_to_error)
+        self.statusbar.addPermanentWidget(self.error_label)
         self.note_label = QtWidgets.QLabel()
         self.statusbar.addPermanentWidget(self.note_label)
         self.statusbar.addPermanentWidget(self.position_button)
@@ -1058,6 +1071,11 @@ class MainWindow(QtWidgets.QWidget):
             editor.cursorPositionChanged.connect(self._update_position)
         self.parsed_tree.installEventFilter(self)
         self._update_position()
+
+        # position of the error of the last run
+        self._error: tuple[TextEdit, ErrorPosition] | None = None
+        for edit in self.grammars + self.transformers + self.contents:
+            edit.textChanged.connect(self._update_error)
 
         # automatic runs, every change restarts the timer
         self._applied_transformer = ''  # transformer text of the last requested (not automatic) run
@@ -1175,6 +1193,9 @@ class MainWindow(QtWidgets.QWidget):
         code that is possibly still being typed.
         """
         self.automatic_update_timer.stop()
+        if self._error:
+            self._error[0].removeErrorMark()
+            self._update_error()
         if not automatic:
             self._applied_transformer = self.transformer()
             self.set_outdated('')
@@ -1184,6 +1205,47 @@ class MainWindow(QtWidgets.QWidget):
         Retrieves the transformer text to execute, see prepare_run().
         """
         return self._applied_transformer
+
+    def set_error_position(self, position: ErrorPosition) -> None:
+        """
+        Marks the error in the active tab and shows a link to it in the status bar. The cursor does not move.
+        """
+        edit = {
+            'grammar': self.grammars[self.grammar_tabs.currentIndex()],
+            'transformer': self.transformers[self.transformer_tabs.currentIndex()],
+            'content': self.contents[self.content_tabs.currentIndex()]
+        }[position.source]
+        if position.source == 'transformer' and self.transformer() != self._applied_transformer:
+            return  # not the executed text, the line may be another one
+        edit.markError(position.line, position.column, position.length)
+        self._error = (edit, position)
+        self._update_error()
+
+    def _update_error(self) -> None:
+        """
+        Forgets the error if its mark is gone (the text has been changed) and updates the link in the status bar.
+        """
+        if self._error and not self._error[0].hasErrorMark():
+            self._error = None
+        text = ''
+        if self._error:
+            position = self._error[1]
+            text = f'<a href="#">Error in {edit_names[position.source]}: line {position.line}'
+            text += '</a>' if position.column is None else f', column {position.column}</a>'
+        self.error_label.setText(text)
+
+    def go_to_error(self, _link: str = '') -> None:
+        """
+        Moves the cursor to the marked error, selects its tab before.
+        """
+        if self._error is None:
+            self.show_message('There is no error with a known position.')
+            return
+        edit, position = self._error
+        for tabs in (self.grammar_tabs, self.transformer_tabs, self.content_tabs):
+            if tabs.indexOf(edit) != -1:
+                tabs.setCurrentWidget(edit)
+        edit.goToLineColumn(position.line, position.column or 1)
 
     def set_outdated(self, reason: str) -> None:
         """
@@ -1271,7 +1333,6 @@ class MainWindow(QtWidgets.QWidget):
         self.parsed_highlighter.lines = []  # keep the red color
         self.parsed.setPlainText('')
         self.parsed.appendHtml(self.error_html(text))
-        # TODO better formatting to better show the position of the error?
 
     def set_transformed(self, text: str) -> None:
         """
@@ -1334,6 +1395,12 @@ class MainWindow(QtWidgets.QWidget):
             focus.save()
         else:
             self.show_message('Cannot save content here.')
+
+    def show_save_menu(self) -> None:
+        """
+        Shows the menu below its button.
+        """
+        self.save_menu.popup(self.save_menu_button.mapToGlobal(self.save_menu_button.rect().bottomLeft()))
 
     def save_as_action(self) -> None:
         """
@@ -1430,11 +1497,78 @@ class _UpdateWindow(Protocol):
     def content(self) -> str: ...
     def applied_transformer(self) -> str: ...
     def set_outdated(self, reason: str) -> None: ...
+    def set_error_position(self, position: ErrorPosition) -> None: ...
     def set_parsed(self, tree: lark.Tree[Any]) -> None: ...
     def set_parsed_error(self, text: str) -> None: ...
     def set_transformed(self, text: str) -> None: ...
     def set_transformed_error(self, text: str) -> None: ...
     def show_message(self, text: str) -> None: ...
+
+
+@dataclass(frozen=True)
+class ErrorPosition:
+    """
+    Position of an error in one of the edits. Line and column are one-based, the column is None if unknown.
+    """
+    source: EditMode
+    line: int
+    column: int | None = None
+    length: int = 1  # number of affected characters
+
+
+def _error_position(source: EditMode, text: str, line: int, column: int | None, length: int = 1) -> ErrorPosition:
+    """
+    Creates a position that is guaranteed to be inside the text.
+    """
+    lines = text.split('\n')
+    line = min(max(line, 1), len(lines))
+    if column is not None:
+        column = min(max(column, 1), len(lines[line - 1]) + 1)
+    return ErrorPosition(source, line, column, length)
+
+
+def lark_error_position(error: BaseException, source: Literal['grammar', 'content'], text: str) -> ErrorPosition | None:
+    """
+    Position of an error raised by Lark, None if Lark does not tell it.
+    :param source: 'grammar' if the error occurred when creating the parser, 'content' if it occurred when parsing.
+    :param text: The grammar or the content.
+    """
+    if source == 'grammar' and any(frame.name == 'do_import' for frame in traceback.extract_tb(error.__traceback__)):
+        return None  # the position belongs to an imported grammar file
+    # a GrammarError has no position itself, but the error that caused it may have one
+    for e in (error, error.__context__):
+        if isinstance(e, lark.UnexpectedEOF) or isinstance(e, lark.UnexpectedToken) and e.token.type == '$END':
+            # Lark reports no position or that of the last token
+            last_line = text.rpartition('\n')[2]
+            return _error_position(source, text, text.count('\n') + 1, len(last_line) + 1)
+        if isinstance(e, lark.UnexpectedInput) and isinstance(e.line, int) and e.line > 0:
+            # only the first line of a token
+            length = len(e.token.partition('\n')[0]) if isinstance(e, lark.UnexpectedToken) else 1
+            return _error_position(source, text, e.line, e.column, length)
+    return None
+
+
+def transformer_error(error: BaseException, text: str) -> tuple[str, ErrorPosition | None]:
+    """
+    Message for an error of the transform stage, including the lines of the transformer, and its position if known.
+    :param text: The transformer.
+    """
+    message = '{}: {}'.format(type(error).__name__, error)
+    while isinstance(error, lark.exceptions.VisitError):
+        error = error.orig_exc  # raised in a method of the transformer
+    if isinstance(error, SyntaxError) and error.filename == transformer_file_name and error.lineno:
+        # the message already contains the line
+        return message, _error_position('transformer', text, error.lineno, error.offset)
+
+    # innermost call first
+    frames = [x for x in reversed(traceback.extract_tb(error.__traceback__)) if x.filename == transformer_file_name and x.lineno]
+    if not frames:
+        return message, None
+    calls = [f'line {x.lineno}' if x.name == '<module>' else f'line {x.lineno} ({x.name})' for x in frames]
+    if len(calls) > 4:
+        calls[3:] = ['...']  # e.g. an endless recursion
+    message += '\n\n{} in {}'.format(type(error).__name__, ', called from '.join(calls))
+    return message, _error_position('transformer', text, frames[0].lineno or 1, None)
 
 
 def format_transformed(result: object, structured: bool) -> str:
@@ -1469,6 +1603,7 @@ def update(main_window: _UpdateWindow, automatic: bool = False) -> None:
     # first the parse
     grammar = main_window.grammar()
     content = main_window.content()
+    source: Literal['grammar', 'content'] = 'grammar'
     try:
         options: dict[str, Any] = {
             'start': settings['options.lark.starting_rule'],
@@ -1483,8 +1618,12 @@ def update(main_window: _UpdateWindow, automatic: bool = False) -> None:
             # ambiguity is only supported by the Earley parser
             options['ambiguity'] = lark_ambiguities[settings['options.lark.ambiguity']]
         parser = Lark(grammar, **options)
+        source = 'content'
         parsed_tree = parser.parse(content)
     except Exception as e:
+        position = lark_error_position(e, source, grammar if source == 'grammar' else content)
+        if position:
+            main_window.set_error_position(position)
         if automatic:
             main_window.set_outdated(type(e).__name__)
             return
@@ -1505,15 +1644,17 @@ def update(main_window: _UpdateWindow, automatic: bool = False) -> None:
         # nor leave a MyTransformer behind that a later run would pick up
         # TODO maybe sanitize or other security checks
         namespace: dict[str, Any] = {'Lark': Lark, 'Transformer': Transformer, 'Discard': Discard, 'v_args': v_args}
-        exec(transformer, namespace)
+        exec(compile(transformer, transformer_file_name, 'exec'), namespace)
         if 'MyTransformer' not in namespace:
             raise NameError("the transformer code must define a class 'MyTransformer'")
         transformed_object = namespace['MyTransformer']().transform(parsed_tree)
         structured = settings['options.lark.transformed_format'] == 1
         main_window.set_transformed(format_transformed(transformed_object, structured))
     except (Exception, SystemExit) as e:  # sys.exit() in the transformer must not close the application
-        main_window.set_transformed_error('{}: {}'.format(type(e).__name__, e))
-        # main_window.set_transformed_error(traceback.format_exc())
+        message, position = transformer_error(e, transformer)
+        main_window.set_transformed_error(message)
+        if position:
+            main_window.set_error_position(position)
         main_window.show_message('Exception during transform')
 
 

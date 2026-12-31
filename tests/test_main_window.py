@@ -526,6 +526,12 @@ def test_save_as_and_search_shortcuts(
     QTest.keyClick(edit, QtCore.Qt.Key.Key_S, control | shift)
     assert saved == [False, True]
 
+    QTest.mouseClick(window.save_menu_button, QtCore.Qt.MouseButton.LeftButton)
+    assert window.save_menu.isVisible()
+    window.save_menu.actions()[0].trigger()
+    window.save_menu.close()
+    assert saved == [False, True, True]  # the editor still has the focus
+
     QTest.keyClick(edit, QtCore.Qt.Key.Key_F3)  # the search is not open
     assert edit.textCursor().position() == 0
     QTest.keyClick(edit, QtCore.Qt.Key.Key_F, control)
@@ -568,3 +574,62 @@ def test_changed_lark_options_cause_automatic_run(
     wait_for_timer(window)
     assert len(runs) == 2
     assert window.note_label.text() == ''
+
+
+def test_go_to_content_error(automatic_window: tuple[MainWindow, list[bool]]) -> None:
+    window, _ = automatic_window
+    window.show()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)
+    edit = window.contents[0]
+    window.go_to_error()
+    assert window.statusbar.currentMessage() == 'There is no error with a known position.'
+
+    edit.setPlainText('aab')
+    window.update.emit()
+    assert edit.hasErrorMark()
+    assert 'Error in test content: line 1, column 3' in window.error_label.text()
+    assert edit.textCursor().position() == 0  # does not move by itself
+
+    window.content_tabs.setCurrentIndex(1)
+    window.grammars[0].setFocus()
+    QTest.keyClick(window.grammars[0], QtCore.Qt.Key.Key_F8)
+    assert window.content_tabs.currentIndex() == 0
+    assert edit.textCursor().position() == 2
+    assert edit.hasFocus()
+
+    edit.setPlainText('aa')
+    assert not edit.hasErrorMark()
+    assert window.error_label.text() == ''
+
+    # an automatic run marks the error too, the next successful run removes the mark
+    edit.setPlainText('ab')
+    wait_for_timer(window)
+    assert edit.hasErrorMark()
+    window.grammars[0].setPlainText('start: "ab"')
+    assert edit.hasErrorMark()
+    wait_for_timer(window)
+    assert not edit.hasErrorMark()
+    assert window.error_label.text() == ''
+    window.hide()
+
+
+def test_transformer_error_is_only_marked_in_the_executed_text(
+    automatic_window: tuple[MainWindow, list[bool]]
+) -> None:
+    window, _ = automatic_window
+    edit = window.transformers[0]
+    edit.setPlainText('class MyTransformer(Transformer):\n    start = lambda self, _: 1/0')
+
+    window.update.emit()
+    assert edit.hasErrorMark()
+    assert '>Error in transformer: line 2<' in window.error_label.text()
+    window.error_label.linkActivated.emit('#')
+    assert edit.cursorLineColumn() == (2, 1)
+
+    edit.setPlainText('# changed\n' + edit.toPlainText())
+    window.contents[0].setPlainText('aa')
+    wait_for_timer(window)
+    assert 'ZeroDivisionError in line 2' in window.transformed.toPlainText()
+    assert not edit.hasErrorMark()
+    assert window.error_label.text() == ''

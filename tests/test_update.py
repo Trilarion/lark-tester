@@ -293,7 +293,7 @@ def test_failing_repr_is_a_transform_error(
 
     app.update(window)
 
-    assert window.transformed_error == 'ValueError: boom'
+    assert window.transformed_error == 'ValueError: boom\n\nValueError in line 3 (__repr__)'
 
 
 def test_exit_in_transformer_is_a_transform_error(settings: dict[str, Any], make_window: Factory) -> None:
@@ -302,7 +302,7 @@ def test_exit_in_transformer_is_a_transform_error(settings: dict[str, Any], make
     app.update(window)
 
     assert window.parsed
-    assert window.transformed_error == 'SystemExit: 3'
+    assert window.transformed_error == 'SystemExit: 3\n\nSystemExit in line 2'
 
 
 def test_relative_import_is_resolved_from_the_grammar_file(
@@ -319,3 +319,92 @@ def test_relative_import_is_resolved_from_the_grammar_file(
     app.update(window)
     assert not window.parsed_error
     assert 'foo' in window.parsed
+
+
+AB_GRAMMAR = 'start: "a" "bb"\n%ignore /[ \\n]/'
+
+
+@pytest.mark.parametrize('parser', app.lark_parsers)
+@pytest.mark.parametrize(('content', 'line', 'column'), [
+    ('a\n  c', 2, 3),
+    ('a\n  a', 2, 3),
+    ('a\n\n', 3, 1),  # unexpected end: the end of the content, not the last token
+    ('a', 1, 2),
+    ('', 1, 1),
+])
+def test_content_error_position(
+    settings: dict[str, Any], make_window: Factory, parser: str, content: str, line: int, column: int
+) -> None:
+    settings['options.lark.parser'] = app.lark_parsers.index(parser)
+    window = make_window(AB_GRAMMAR, content)
+
+    app.update(window)
+
+    assert window.parsed_error
+    assert window.error_position == app.ErrorPosition('content', line, column)
+
+
+@pytest.mark.parametrize(('grammar', 'expected'), [
+    ('start: "a"\n  $', app.ErrorPosition('grammar', 2, 3)),  # only the cause of the GrammarError has a position
+    ('start: "a"\nfoo bar', app.ErrorPosition('grammar', 2, 5, 3)),
+    ('start: ("a"', app.ErrorPosition('grammar', 1, 12, 0)),
+    ('start: foo', None),
+    ('start: "a"\nstart: "b"', None),
+    ('start: /(/', None),
+    ('', None),
+])
+def test_grammar_error_position(
+    settings: dict[str, Any], make_window: Factory, grammar: str, expected: app.ErrorPosition | None
+) -> None:
+    window = make_window(grammar, 'a')
+
+    app.update(window)
+
+    assert window.parsed_error
+    assert window.error_position == expected
+
+
+@pytest.mark.parametrize('imported', ['FOO: "foo"\nx y', 'FOO: "foo"\n  $'])
+def test_error_in_imported_grammar_has_no_position(
+    settings: dict[str, Any], make_window: Factory, tmp_path: Path, imported: str
+) -> None:
+    (tmp_path / 'tokens.lark').write_text(imported, encoding='utf-8')
+    window = make_window('start: FOO\n%import .tokens.FOO', 'foo')
+    window.grammar_path = str(tmp_path / 'main.lark')
+
+    app.update(window)
+
+    assert window.parsed_error
+    assert window.error_position is None
+
+
+@pytest.mark.parametrize(('body', 'message', 'expected'), [
+    ('    def start(self, c):\n        return self.h(c)\n    def h(self, c):\n        return c[5]',
+     'VisitError: Error trying to process rule "start":\n\nlist index out of range\n\n'
+     'IndexError in line 5 (h), called from line 3 (start)', app.ErrorPosition('transformer', 5)),
+    ('    x = y', "NameError: name 'y' is not defined\n\nNameError in line 2 (MyTransformer), called from line 1",
+     app.ErrorPosition('transformer', 2)),
+    ('    def start(self)\n        pass', "SyntaxError: expected ':' (<transformer>, line 2)",
+     app.ErrorPosition('transformer', 2, 20)),
+    ('    def start(self):\n        pass', None, None),  # wrong signature, raised by Lark's call
+])
+def test_transformer_error_position(
+    settings: dict[str, Any], make_window: Factory, body: str, message: str | None, expected: app.ErrorPosition | None
+) -> None:
+    window = make_window('start: "a"', 'a', 'class MyTransformer(Transformer):\n' + body)
+
+    app.update(window)
+
+    assert window.transformed_error
+    assert message is None or window.transformed_error == message
+    assert window.error_position == expected
+
+
+def test_endless_recursion_message_is_short(settings: dict[str, Any], make_window: Factory) -> None:
+    transformer = 'class MyTransformer(Transformer):\n    def start(self, c):\n        return self.start(c)'
+    window = make_window('start: "a"', 'a', transformer)
+
+    app.update(window)
+
+    assert window.transformed_error.count('called from') == 3
+    assert window.transformed_error.endswith(', called from ...')

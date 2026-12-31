@@ -15,11 +15,16 @@ A single run (the `update()` function in [app.py](../source/lark_tester/app.py))
    `propagate_positions`). Relative imports are resolved from the folder of the grammar file. The
    active test content tab is parsed and the tree is shown with `Tree.pretty()` by default. The optional collapsible view displays the same result in a
    `QTreeView` with rule names, token types and values, and `None` placeholders. Parse errors
-   appear in red in the text view and skip the transform stage.
+   appear in red in the text view and skip the transform stage. Creating the parser and parsing are
+   separate steps, so an error belongs either to the grammar or to the test content.
 2. **Transform.** The active transformer text is executed with `exec` in a fresh namespace that is
    seeded with `Lark`, `Transformer`, `Discard` and `v_args`. It must define a class
    `MyTransformer`, which is applied to the parse tree. Lists, tuples and dicts are shown one
-   entry per line, anything else via `str()`. Errors are shown in the transformed output.
+   entry per line, anything else via `str()`. Errors are shown in the transformed output, with the
+   lines of the transformer taken from the traceback.
+
+`lark_error_position()` and `transformer_error()` determine the position of an error (if known). The
+main window marks it in the editor and links to it in the status bar.
 
 Because the transformer text is executed as Python code, only run transformers you trust.
 

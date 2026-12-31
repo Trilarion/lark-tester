@@ -35,8 +35,10 @@ class StubWindow:
         self.messages: list[str] = []
         self.applied_transformer_text = ''
         self.outdated = ''
+        self.error_position: app.ErrorPosition | None = None
 
     def prepare_run(self, automatic: bool) -> None:
+        self.error_position = None
         if not automatic:
             self.applied_transformer_text = self.transformer_text
             self.outdated = ''
@@ -55,6 +57,9 @@ class StubWindow:
 
     def set_outdated(self, reason: str) -> None:
         self.outdated = reason
+
+    def set_error_position(self, position: app.ErrorPosition) -> None:
+        self.error_position = position
 
     def set_parsed(self, tree: lark.Tree[Any]) -> None:
         self.parsed = tree.pretty()

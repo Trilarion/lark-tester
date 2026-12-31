@@ -43,6 +43,13 @@ resolved from the folder of the grammar file, so load the grammar from a file or
 
 ### Finding an error position
 
+If Lark or Python tells where an error is, the line gets a red background in the grammar, transformer
+or test content and the status bar shows a link like "Error in test content: line 2, column 1". Click
+it or press F8 to go there. The mark disappears when you edit that text or start another run. Some
+errors have no position, for example undefined rules, conflicts and errors in an imported grammar.
+
+For an error in a method of the transformer, the message names the line and the lines it was called from.
+
 The status bar shows the cursor's line and column in the active editor or output. Both start at 1.
 Click the position or press Ctrl+G and enter `12:5` to jump to line 12, column 5. Enter just `12`
 to go to the start of that line. Wrapped lines keep their original line and column numbers. The collapsible parse tree has no text cursor, so it shows "Tree view" instead.
@@ -56,6 +63,7 @@ under a new name with Ctrl+Shift+S; the tab then belongs to the new file.
 
 - F1 : Shows help window
 - F5 : Executes a parse and transform the content with Lark run
+- F8 : Goes to the marked error
 - Ctrl+F : Toggles search area, starts with the selected text
 - Enter / Shift+Enter in the search area, F3 / Shift+F3 anywhere : Next/previous match, continues at
   the other end
@@ -63,7 +71,7 @@ under a new name with Ctrl+Shift+S; the tab then belongs to the new file.
 - Ctrl+L : Loads from file in actual tab window
 - Ctrl+N : Creates new/empty content in actual tab window
 - Ctrl+S : Saves actual tab window content to file
-- Ctrl+Shift+S : Saves actual tab window content under a new name (also in the menu of the save button)
+- Ctrl+Shift+S : Saves actual tab window content under a new name (also in the menu next to the save button)
 - Ctrl+(1,2,..) : Selects a specific tab in the grammar/transformer/content areas
 - Tab / Shift+Tab : Indents/unindents the selected lines in the grammar and transformer areas
 

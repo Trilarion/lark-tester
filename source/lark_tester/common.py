@@ -80,6 +80,86 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
 
         self.updateLineNumberAreaWidth(0)
 
+        # search results and the error mark are both extra selections, of which there is only a single list
+        self.search_selections: list[QtWidgets.QTextEdit.ExtraSelection] = []
+        self.error_selections: list[QtWidgets.QTextEdit.ExtraSelection] = []
+        self.error_text = ''  # the text the error mark belongs to
+        self.textChanged.connect(self.removeOutdatedErrorMark)
+
+    def setSearchSelections(self, selections: list[QtWidgets.QTextEdit.ExtraSelection]) -> None:
+        """
+        Shows search results in addition to an error mark.
+        """
+        self.search_selections = selections
+        self.setExtraSelections(self.error_selections + self.search_selections)
+
+    def markError(self, line: int, column: int | None, length: int) -> None:
+        """
+        Marks a one-based line as erroneous, replaces an existing mark. Does nothing if it is outside the document.
+        :param column: Start of the underlined part of the line, None if unknown.
+        :param length: Number of underlined characters.
+        """
+        self.removeErrorMark()
+        start = self.linePosition(line, 1)
+        if start is None:
+            return
+        dark = is_dark()
+        block = self.document().findBlock(start)
+        line_format = createTextCharFormat(background_color='#5a2626' if dark else '#ffdede')
+        line_format.setProperty(QtGui.QTextFormat.Property.FullWidthSelection, True)
+        ranges = [(start, start + block.length() - 1, line_format)]
+        if column is not None:
+            first, last = self.linePosition(line, column), self.linePosition(line, column + length)
+            if first is not None:
+                underline = QtGui.QTextCharFormat()
+                underline.setUnderlineStyle(QtGui.QTextCharFormat.UnderlineStyle.WaveUnderline)
+                underline.setUnderlineColor(QtGui.QColor('#ff7b72' if dark else 'red'))
+                ranges.append((first, ranges[0][1] if last is None else last, underline))
+        for first, last, char_format in ranges:
+            selection = QtWidgets.QTextEdit.ExtraSelection()
+            cursor = QtGui.QTextCursor(self.document())
+            cursor.setPosition(first)
+            cursor.setPosition(last, QtGui.QTextCursor.MoveMode.KeepAnchor)
+            selection.cursor = cursor  # type: ignore[attr-defined]  # missing in the PySide6 stubs
+            selection.format = char_format  # type: ignore[attr-defined]
+            self.error_selections.append(selection)
+        self.error_text = self.toPlainText()
+        self.setSearchSelections(self.search_selections)
+
+    def hasErrorMark(self) -> bool:
+        """
+        :return: True if an error is marked.
+        """
+        return bool(self.error_selections)
+
+    def removeErrorMark(self) -> None:
+        """
+        Removes the error mark, if there is one.
+        """
+        if self.error_selections:
+            self.error_selections = []
+            self.setSearchSelections(self.search_selections)
+
+    def removeOutdatedErrorMark(self) -> None:
+        """
+        Removes the error mark if the text is another one. The signal textChanged alone does not tell this, it is also
+        emitted for changes of the highlighting.
+        """
+        if self.error_selections and self.toPlainText() != self.error_text:
+            self.removeErrorMark()
+
+    def linePosition(self, line: int, column: int) -> int | None:
+        """
+        Document position of a one-based line and column, None if it is outside the document.
+        """
+        if not 1 <= line <= self.blockCount():
+            return None
+        block = self.document().findBlockByNumber(line - 1)
+        text = block.text()
+        if not 1 <= column <= len(text) + 1:
+            return None
+        return block.position() + len(text[:column - 1].encode('utf-16-le')) // 2
+
     def cursorLineColumn(self) -> tuple[int, int]:
         """
         Return the one-based logical line and column at the moving end of the selection.
@@ -94,15 +174,11 @@ class CodeEditor(QtWidgets.QPlainTextEdit):
         """
         Move to a one-based position, leaving the cursor untouched if it is outside the document.
         """
-        if not 1 <= line <= self.blockCount():
+        position = self.linePosition(line, column)
+        if position is None:
             return False
-        block = self.document().findBlockByNumber(line - 1)
-        text = block.text()
-        if not 1 <= column <= len(text) + 1:
-            return False
-        offset = len(text[:column - 1].encode('utf-16-le')) // 2
-        cursor = QtGui.QTextCursor(block)
-        cursor.setPosition(block.position() + offset)
+        cursor = QtGui.QTextCursor(self.document())
+        cursor.setPosition(position)
         self.setTextCursor(cursor)
         self.centerCursor()
         self.setFocus()
