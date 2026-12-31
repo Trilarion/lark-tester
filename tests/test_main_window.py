@@ -10,7 +10,7 @@ from unittest.mock import patch
 import lark
 import pytest
 from PySide6 import QtCore, QtGui, QtWidgets
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy, QTest
 
 from lark_tester import MainWindow, app
 
@@ -352,6 +352,15 @@ def automatic_window(
     window.deleteLater()
 
 
+def wait_for_timer(window: MainWindow) -> None:
+    """Waits until the pending timer has fired. A fixed waiting time could be over before that on a busy computer."""
+    timer = window.automatic_update_timer
+    assert timer.isActive()
+    spy = QSignalSpy(timer.timeout)
+    assert spy.wait(5000)
+    assert not timer.isActive()  # no further run is pending
+
+
 def test_no_automatic_run_if_disabled(
     automatic_window: tuple[MainWindow, list[bool]], settings: dict[str, Any]
 ) -> None:
@@ -360,7 +369,7 @@ def test_no_automatic_run_if_disabled(
     # disabled while a run is pending
     window.contents[0].setPlainText('aa')
     settings['options.lark.automatic_update'] = False
-    QTest.qWait(200)
+    wait_for_timer(window)
     assert not runs
 
     # disabled before the change
@@ -374,14 +383,14 @@ def test_quick_changes_cause_one_automatic_run(automatic_window: tuple[MainWindo
     window.contents[0].setPlainText('b')
     window.grammars[0].setPlainText('start: "b"')
     window.contents[0].setPlainText('bb')
-    QTest.qWait(200)
+    wait_for_timer(window)
 
     assert len(runs) == 1
     assert window.note_label.text() == 'Output outdated: UnexpectedCharacters'
     assert window.parsed.toPlainText().startswith('start')
 
     window.contents[0].setPlainText('b')
-    QTest.qWait(200)
+    wait_for_timer(window)
 
     assert len(runs) == 2
     assert window.note_label.text() == ''
@@ -391,9 +400,9 @@ def test_switching_tabs_causes_automatic_run(automatic_window: tuple[MainWindow,
     window, runs = automatic_window
 
     window.content_tabs.setCurrentIndex(1)
-    QTest.qWait(200)
+    wait_for_timer(window)
     window.grammar_tabs.setCurrentIndex(1)
-    QTest.qWait(200)
+    wait_for_timer(window)
 
     assert len(runs) == 2
 
@@ -407,7 +416,7 @@ def test_changed_transformer_is_only_executed_on_request(automatic_window: tuple
     assert window.note_label.text() == 'Transformer changed, press F5 to apply'
 
     window.contents[0].setPlainText('aa')
-    QTest.qWait(200)
+    wait_for_timer(window)
     assert len(runs) == 1
     assert window.transformed.toPlainText() == 'old'
     assert window.note_label.text() == 'Transformer changed, press F5 to apply'
