@@ -38,6 +38,9 @@ The transformer must define a class `MyTransformer(Transformer)`; `Lark`, `Trans
 and `v_args` are available without import. The transformer text is executed as Python code, so only
 use transformers you trust.
 
+A grammar can import from other grammar files with a relative import like `%import .tokens.NAME`. It is
+resolved from the folder of the grammar file, so load the grammar from a file or save it first.
+
 ### Finding an error position
 
 The status bar shows the cursor's line and column in the active editor or output. Both start at 1.
@@ -54,9 +57,11 @@ to go to the start of that line. Wrapped lines keep their original line and colu
 - Ctrl+N : Creates new/empty content in actual tab window
 - Ctrl+S : Saves actual tab window content to file
 - Ctrl+(1,2,..) : Selects a specific tab in the grammar/transformer/content areas
+- Tab / Shift+Tab : Indents/unindents the selected lines in the grammar and transformer areas
 
 Within a editable text window undo (Ctrl+Z), redo (Ctrl+Y), cut (Ctrl+X), copy (Ctrl+C), paste (Ctrl+V),
-select all (Ctrl+A) are available.
+select all (Ctrl+A) are available. In the grammar and transformer areas Enter keeps the indentation of
+the current line.
 
 ### Settings
 
@@ -65,6 +70,8 @@ start-up. A change takes effect after a restart.
 
 Settings are stored in *settings.json* in the project root; delete it to return to the defaults.
 Saved tabs are reloaded at the next start, and some edit settings only take effect after a restart.
+If a file is missing at the start, its tab stays empty and the status bar names the file. It is tried
+again at the next start unless you use New, Load or Save in that tab.
 
 Enable **Collapsible parse tree** in the Lark settings and press F5 to browse rules and tokens.
 Expand a rule to inspect its children. Ctrl+S in the tree saves the full indented text, even when

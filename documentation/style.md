@@ -1,6 +1,7 @@
 # Code and Documentation Style
 
 This guide collects the code, documentation and development conventions used in this repository.
+See [AGENTS.md](../AGENTS.md) for conventions specific to the application's design.
 
 ## Documentation
 
@@ -19,42 +20,34 @@ This guide collects the code, documentation and development conventions used in 
 
 ### General conventions
 
-- Support Python 3.11+ and use type hints where applicable.
-- Use `PascalCase` for classes, `snake_case` for functions and variables, and `UPPER_SNAKE_CASE`
-  for constants. Prefix private or internal names with `_`.
+- Support Python 3.11+ and use type hints everywhere, with built-in generics and `X | None`.
+- Use `PascalCase` for classes and `snake_case` for functions, variables and module-level constants.
+  Qt overrides and the Qt-flavored helpers in `common.py` use Qt's `camelCase`. Prefix private or
+  internal names with `_`.
 - Use UTF-8 source files. Do not add shebangs or encoding declarations.
-- Use `pathlib` for file paths.
-- In `source`, use module logging (`logging.getLogger(__name__)`) rather than `print()` or direct
-  writes to `sys.stdout`.
-- Keep shared logic importable without side effects, and avoid import cycles between modules.
-- Keep game logic and UI concerns separated into their respective packages.
+- Do not write to the console with `print()`; show messages in the window.
+- Keep modules importable without side effects, and avoid import cycles between modules.
+- Keep helpers that are not specific to Lark in `common.py`.
 
 ### Imports and dependencies
 
 - Organize imports in standard-library, third-party and local groups.
-- Short import aliases are reserved for frequently used tool libraries.
-- Use `import pathlib`, `import typing` and `import pydantic`, and qualify their members
-  (`pathlib.Path`, `typing.Optional`, `pydantic.BaseModel`).
-- For PySide6, import only the modules `QtCore`, `QtGui`, `QtWidgets`, `QtNetwork` and
-  `QtWebEngineWidgets` from the package, and qualify their members (for example,
-  `QtWidgets.QWidget` and `QtCore.Signal`).
-- Prefer absolute imports for clarity. Use `from __future__ import annotations` where needed, and
-  use module-qualified imports for typing and libraries as described above.
-- Add or change dependencies only as described in the Dependency Policy in
-  [AGENTS.md](../AGENTS.md); dependencies are declared in `pyproject.toml`.
+- Start modules with `from __future__ import annotations`.
+- For PySide6, import the modules `QtCore`, `QtGui` and `QtWidgets` from the package and qualify their
+  members (for example, `QtWidgets.QWidget` and `QtCore.Signal`).
+- Prefer absolute imports for clarity.
+- Keep runtime dependencies minimal (only `lark` and `PySide6`) and test tools in the optional `test`
+  group. Dependencies are declared in `pyproject.toml`.
 
 ### Strings, docstrings and comments
 
 - Use single quotes for strings and f-strings. Use triple double quotes (`"""`) for docstrings.
-- Put the opening and closing docstring delimiters on their own lines.
-- Start every Python module with a docstring describing its purpose. Do not include author or
-  maintainer information. End the module docstring with
-  `Copyright (c) <YEAR> The Imperialism Remake team`, replacing `<YEAR>` with the current year.
-  Separate the notice from preceding text with a blank line.
-- Give every function and method a comprehensive docstring describing its purpose, parameters,
-  return value, and notable assumptions or side effects. Document potential exceptions where
-  relevant. Use Google-style `Args:`, `Returns:` and `Raises:` sections as applicable.
-- Describe classes and modules with docstrings that explain their purpose and key assumptions.
+- In `source`, put the opening and closing docstring delimiters on their own lines.
+- Start every module in `source` with a docstring describing its purpose. Do not include author or
+  maintainer information.
+- Give classes, functions and methods a docstring describing their purpose and notable assumptions or
+  side effects. Describe parameters and return values with `:param name:` and `:return:` where they
+  are not obvious.
 - Explain non-obvious logic and decisions in comments with enough detail to clarify them; avoid
   comments that merely restate code or narrate routine steps.
 - Start inline comments with a lowercase letter unless the first word is a proper noun or acronym.
@@ -62,73 +55,46 @@ This guide collects the code, documentation and development conventions used in 
 - Do not use repeated-symbol separator lines or enumerated step comments. Add `# TODO` comments for
   known limitations or future improvements.
 
-### Entry points
-
-- In tools and scripts (`tools/`, `examples/`, `prototypes/`), do not use `argparse` or another
-  CLI argument-parsing library. Configure runs with plain variables declared directly above the
-  `run` method or equivalent entry point, with a short comment above each explaining its purpose.
-- The application entry point (`source/imperialism_remake/start.py`) is exempt and may parse
-  command-line options such as `--debug`.
-
 ## Project organization and quality
 
-- Organize each feature or domain in its own package or subpackage.
-- Keep examples and snippets in `examples/`, mirroring the `source/` layout; they sit outside the
-  first-party package contract.
-- Store JSON-based application settings in their configuration files.
-- Name test files `test_*.py`, test classes `Test*` and test functions `test_*`.
-- Keep tests under `tests/test/`, organized by package and domain.
-- pytest is configured in `[tool.pytest.ini_options]` in `pyproject.toml` (with `source` on the
-  import path); shared fixtures live in `tests/conftest.py`.
-- Run tests through the active workspace Python executable, for example:
-
-  ```powershell
-  <active-workspace-python> -m pytest tests/test/
-  ```
-
-- Pyright is configured in `[tool.pyright]` in `pyproject.toml`; type checking is currently
-  configured in basic mode for `source`, `tests`, and `tools`. The configuration excludes
-  `documentation/`, `build/`, and `dist/`. Enable a stricter mode when working on a typed slice.
+- Keep example grammars, transformers and test content in `examples/`.
+- Keep tests in `tests/`, in files named `test_*.py` with functions named `test_*`; shared fixtures
+  live in `tests/conftest.py`.
+- pytest is configured in `[tool.pytest.ini_options]` in `pyproject.toml` (with `source` on the import
+  path). Run the tests from the project root with `pytest`.
+- Check the types in `source` with mypy; the command is in [AGENTS.md](../AGENTS.md).
 
 ## Example file structure
 
 ```python
 """
 Brief description of module purpose and key functionality.
-
-Copyright (c) <YEAR> The Imperialism Remake team
 """
 
 from __future__ import annotations
 
-import pathlib
+from PySide6 import QtWidgets
 
-from imperialism_remake.base import constants
+from lark_tester import common
 
 
-class MyClass:
+class MyWidget(QtWidgets.QWidget):
     """
     Describe the class purpose and key assumptions.
     """
 
-    def __init__(self, param: str) -> None:
+    def __init__(self, name: str) -> None:
         """
-        Initialize the instance.
-
-        Args:
-            param: Value stored for later use.
+        Initializes the widget.
         """
-        self.param = param
+        super().__init__()
+        self.name = name
 
-    def public_method(self) -> None:
+    def load(self, file: str) -> bool:
         """
         Describe what this method does.
+        :param file: The file to load.
+        :return: True if the file was loaded.
         """
-        pass
-
-    def _private_method(self) -> None:
-        """
-        Describe the internal method.
-        """
-        pass
+        return bool(common.read_text(file))
 ```

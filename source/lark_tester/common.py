@@ -18,20 +18,32 @@ def read_text(file: str | os.PathLike[str]) -> str:
     Reads a whole text file. UTF-8 (with or without BOM) is expected; a file that is not valid UTF-8 is decoded as
     Windows-1252 instead, so no characters are lost (it is written back as UTF-8).
     """
+    return read_text_and_newline(file)[0]
+
+
+def read_text_and_newline(file: str | os.PathLike[str]) -> tuple[str, str | None]:
+    """
+    Reads a whole text file like read_text(). Additionally returns the (most frequent) line ending of the file, or None
+    if it has only a single line.
+    """
     with open(file, mode='rb') as f:
         data = f.read()
     try:
         text = data.decode('utf-8-sig')
     except UnicodeDecodeError:
         text = data.decode('cp1252', errors='replace')
-    return text.replace('\r\n', '\n').replace('\r', '\n')
+    crlf = text.count('\r\n')
+    counts = {'\n': text.count('\n') - crlf, '\r\n': crlf, '\r': text.count('\r') - crlf}
+    newline = max(counts, key=lambda x: counts[x])
+    return text.replace('\r\n', '\n').replace('\r', '\n'), newline if counts[newline] else None
 
 
-def write_text(file: str | os.PathLike[str], text: str) -> None:
+def write_text(file: str | os.PathLike[str], text: str, newline: str | None = None) -> None:
     """
     Writes a whole text file (UTF-8 encoded).
+    :param newline: The line ending to use, None for the default of the system.
     """
-    with open(file, mode='w', encoding='utf-8') as f:
+    with open(file, mode='w', encoding='utf-8', newline=newline) as f:
         f.write(text)
 
 

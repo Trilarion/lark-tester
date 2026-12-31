@@ -25,6 +25,7 @@ class StubWindow:
 
     def __init__(self, grammar: str = '', content: str = '', transformer: str = '') -> None:
         self.grammar_text = grammar
+        self.grammar_path: str | None = None
         self.content_text = content
         self.transformer_text = transformer
         self.parsed = ''
@@ -42,6 +43,9 @@ class StubWindow:
 
     def grammar(self) -> str:
         return self.grammar_text
+
+    def grammar_file(self) -> str | None:
+        return self.grammar_path
 
     def content(self) -> str:
         return self.content_text

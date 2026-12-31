@@ -362,3 +362,85 @@ def test_close_is_aborted_on_cancel(
     assert not (isolated_app_globals / 'settings.json').exists()
     window.grammars[0].setPlainText('')
     window.deleteLater()
+
+
+@pytest.mark.parametrize(('data', 'expected'), [
+    (b'a\nb\n', b'a\nb\nc'),
+    (b'a\r\nb\r\n', b'a\r\nb\r\nc'),
+    (b'a\r\nb\r\nc\n', b'a\r\nb\r\nc\r\nc'),  # mixed: the most frequent one is used
+])
+def test_text_edit_keeps_line_endings(
+    qapp: QtWidgets.QApplication, settings: dict[str, Any], tmp_path: Path, data: bytes, expected: bytes
+) -> None:
+    source = tmp_path / 'g.lark'
+    source.write_bytes(data)
+    edit = app.TextEdit('grammar', lambda _: None)
+    edit.load(str(source))
+    edit.moveCursor(QtGui.QTextCursor.MoveOperation.End)
+    edit.insertPlainText('c')
+
+    assert edit.save()
+
+    assert source.read_bytes() == expected
+    edit.new()
+    assert edit.newline is None
+
+
+def select(edit: app.TextEdit, start: int, end: int) -> None:
+    cursor = edit.textCursor()
+    cursor.setPosition(start)
+    cursor.setPosition(end, QtGui.QTextCursor.MoveMode.KeepAnchor)
+    edit.setTextCursor(cursor)
+
+
+@pytest.mark.parametrize(('replace', 'level'), [(True, '    '), (False, '\t')])
+def test_indent_and_unindent_selected_lines(
+    qapp: QtWidgets.QApplication, settings: dict[str, Any], replace: bool, level: str
+) -> None:
+    settings['options.edit.tabs.replace'] = replace
+    edit = app.TextEdit('transformer', lambda _: None)
+    text = 'one\n\ntwo\nthree'
+    edit.setPlainText(text)
+    select(edit, 1, text.index('three'))  # ends at the start of the last line, which is not included
+
+    QTest.keyClick(edit, QtCore.Qt.Key.Key_Tab)
+    indented = f'{level}one\n\n{level}two\nthree'
+    assert edit.toPlainText() == indented
+
+    edit.undo()  # a single step
+    assert edit.toPlainText() == text
+    edit.redo()
+    select(edit, 0, indented.index('three'))
+    QTest.keyClick(edit, QtCore.Qt.Key.Key_Backtab, QtCore.Qt.KeyboardModifier.ShiftModifier)
+    assert edit.toPlainText() == text
+    edit.undo()
+    assert edit.toPlainText() == indented
+
+
+def test_unindent_current_line_partially(qapp: QtWidgets.QApplication, settings: dict[str, Any]) -> None:
+    edit = app.TextEdit('grammar', lambda _: None)
+    edit.setPlainText('  one\n  two')
+
+    QTest.keyClick(edit, QtCore.Qt.Key.Key_Backtab, QtCore.Qt.KeyboardModifier.ShiftModifier)
+
+    assert edit.toPlainText() == 'one\n  two'
+
+
+@pytest.mark.parametrize(('mode', 'text', 'position', 'expected'), [
+    ('transformer', '    x', 5, '    x\n    '),
+    ('grammar', '\t x', 3, '\t x\n\t '),
+    ('grammar', '    x', 2, '  \n    x'),  # only the indentation in front of the cursor
+    ('content', '    x', 5, '    x\n'),
+])
+def test_enter_keeps_indentation(
+    qapp: QtWidgets.QApplication, settings: dict[str, Any], mode: str, text: str, position: int, expected: str
+) -> None:
+    edit = app.TextEdit(mode, lambda _: None)  # type: ignore[arg-type]  # mode comes from parametrize
+    edit.setPlainText(text)
+    select(edit, position, position)
+
+    QTest.keyClick(edit, QtCore.Qt.Key.Key_Return)
+
+    assert edit.toPlainText() == expected
+    edit.undo()
+    assert edit.toPlainText() == text

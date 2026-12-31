@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -293,3 +294,28 @@ def test_failing_repr_is_a_transform_error(
     app.update(window)
 
     assert window.transformed_error == 'ValueError: boom'
+
+
+def test_exit_in_transformer_is_a_transform_error(settings: dict[str, Any], make_window: Factory) -> None:
+    window = make_window('start: "a"', 'a', 'import sys\nsys.exit(3)')
+
+    app.update(window)
+
+    assert window.parsed
+    assert window.transformed_error == 'SystemExit: 3'
+
+
+def test_relative_import_is_resolved_from_the_grammar_file(
+    settings: dict[str, Any], make_window: Factory, tmp_path: Path
+) -> None:
+    (tmp_path / 'tokens.lark').write_text('FOO: "foo"', encoding='utf-8')
+    window = make_window('start: FOO\n%import .tokens.FOO', 'foo')
+
+    app.update(window)
+    assert window.parsed_error.startswith('FileNotFoundError')  # not saved yet
+
+    window.parsed_error = ''
+    window.grammar_path = str(tmp_path / 'main.lark')
+    app.update(window)
+    assert not window.parsed_error
+    assert 'foo' in window.parsed

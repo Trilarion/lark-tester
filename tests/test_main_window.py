@@ -442,3 +442,38 @@ def test_requested_run_and_closing_cancel_pending_automatic_run(
     assert not window.automatic_update_timer.isActive()
     QTest.qWait(200)
     assert not runs
+
+
+def test_unavailable_files_are_reported_and_kept(
+    qapp: QtWidgets.QApplication, isolated_app_globals: Path, settings: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings['options.edit.automatic_save_preference'] = 2
+    missing = str(isolated_app_globals / 'missing.lark')
+    replaced = str(isolated_app_globals / 'replaced.lark')
+    unreadable = isolated_app_globals / 'unreadable.txt'
+    unreadable.write_text('x', encoding='utf-8')
+    settings['grammar.files'] = [missing, replaced, None, None]
+    settings['content.files'] = [str(unreadable), None, None, None]
+
+    read = app.common.read_text_and_newline
+
+    def fail_if_unreadable(file: str) -> tuple[str, str | None]:
+        if file == str(unreadable):
+            raise PermissionError(file)
+        return read(file)
+
+    monkeypatch.setattr(app.common, 'read_text_and_newline', fail_if_unreadable)
+    window = MainWindow()
+    window.show_unavailable_files()
+
+    assert window.statusbar.currentMessage() == 'Could not load: missing.lark, replaced.lark, unreadable.txt'
+    assert window.grammar_tabs.tabToolTip(0) == f'File not found: {missing}'
+    assert window.content_tabs.tabToolTip(0) == f'Could not read file: {unreadable}'
+    assert window.grammar_file() is None
+
+    window.grammars[1].new()
+    assert window.close()
+    stored = json.loads((isolated_app_globals / 'settings.json').read_text(encoding='utf-8'))
+    assert stored['grammar.files'] == [missing, None, None, None]
+    assert stored['content.files'] == [str(unreadable), None, None, None]
+    window.deleteLater()

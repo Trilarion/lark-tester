@@ -138,23 +138,100 @@ class TextEdit(common.CodeEditor):
         self.mode = mode
         self.tooltip_changer = tooltip_changer
         self.file: str | None = None
+        self.newline: str | None = None  # line ending of the file, None for the default of the system
+        self.unavailable_file: str | None = None  # file of the last session that could not be loaded
         self.read_content = ''
         if self.mode == 'grammar':
             self.file_filter = "Lark grammar (*.lark);;All files (*.*)"
         elif self.mode == 'transformer':
-            self.file_filter = "Lark grammar (*.py);;All files (*.*)"
+            self.file_filter = "Python file (*.py);;All files (*.*)"
         else:
             self.file_filter = "All files (*.*)"
 
     def keyPressEvent(self, e: QtGui.QKeyEvent) -> None:
         """
-        Replace tab inputs with spaces, if desired (for 'grammar' and 'transformer' mode only)
+        Handles the indentation (for 'grammar' and 'transformer' mode only): Tab indents the selected lines or inserts
+        a tab (or spaces, if desired), Shift+Tab unindents and Enter keeps the indentation of the current line.
         """
-        if self.mode in ('grammar', 'transformer') and settings['options.edit.tabs.replace'] \
-                and e.key() == QtCore.Qt.Key.Key_Tab and e.modifiers() == QtCore.Qt.KeyboardModifier.NoModifier:
-            self.insertPlainText(' ' * settings['options.edit.tabs.replacement_spaces'])
-        else:
-            super().keyPressEvent(e)
+        if self.mode in ('grammar', 'transformer'):
+            # the Enter key of the number pad has the keypad modifier
+            modifiers = e.modifiers() & ~QtCore.Qt.KeyboardModifier.KeypadModifier
+            plain = modifiers == QtCore.Qt.KeyboardModifier.NoModifier
+            if e.key() == QtCore.Qt.Key.Key_Tab and plain:
+                if self.textCursor().hasSelection():
+                    self.indent_lines()
+                else:
+                    self.insertPlainText(self.indentation())
+                return
+            if e.key() == QtCore.Qt.Key.Key_Backtab and modifiers == QtCore.Qt.KeyboardModifier.ShiftModifier:
+                self.unindent_lines()
+                return
+            if e.key() in (QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter) and plain:
+                self.insert_line_break()
+                return
+        super().keyPressEvent(e)
+
+    @staticmethod
+    def indentation() -> str:
+        """
+        :return: The text of one indentation level.
+        """
+        if settings['options.edit.tabs.replace']:
+            return ' ' * settings['options.edit.tabs.replacement_spaces']
+        return '\t'
+
+    def selected_blocks(self) -> list[QtGui.QTextBlock]:
+        """
+        :return: The lines touched by the selection or the line of the cursor. A last line of which nothing is selected
+                 (the selection ends at its start) does not count.
+        """
+        cursor = self.textCursor()
+        block = self.document().findBlock(cursor.selectionStart())
+        blocks = [block]
+        while block.next().isValid() and block.next().position() < cursor.selectionEnd():
+            block = block.next()
+            blocks.append(block)
+        return blocks
+
+    def indent_lines(self) -> None:
+        """
+        Indents the selected lines (except empty ones) by one level, as a single undo step.
+        """
+        cursor = QtGui.QTextCursor(self.document())
+        cursor.beginEditBlock()
+        for block in self.selected_blocks():
+            if block.text():
+                cursor.setPosition(block.position())
+                cursor.insertText(self.indentation())
+        cursor.endEditBlock()
+
+    def unindent_lines(self) -> None:
+        """
+        Removes one level (a tab or up to the number of replacement spaces) from the selected lines or the current
+        line, as a single undo step.
+        """
+        level = re.compile(r'\t| {1,%d}' % settings['options.edit.tabs.replacement_spaces'])
+        cursor = QtGui.QTextCursor(self.document())
+        cursor.beginEditBlock()
+        for block in self.selected_blocks():
+            match = level.match(block.text())
+            if match:
+                cursor.setPosition(block.position())
+                cursor.setPosition(block.position() + match.end(), QtGui.QTextCursor.MoveMode.KeepAnchor)
+                cursor.removeSelectedText()
+        cursor.endEditBlock()
+
+    def insert_line_break(self) -> None:
+        """
+        Starts a new line with the same indentation as the current one (only the part in front of the cursor).
+        """
+        cursor = self.textCursor()
+        start = cursor.selectionStart()
+        block = self.document().findBlock(start)
+        before = block.text()[:start - block.position()]
+        cursor.insertText('\n' + before[:len(before) - len(before.lstrip(' \t'))])
+        self.setTextCursor(cursor)
+        self.ensureCursorVisible()
 
     def confirm_discard(self) -> bool:
         """
@@ -182,17 +259,22 @@ class TextEdit(common.CodeEditor):
             content = ''
         self.setPlainText(content)
         self.file = None
+        self.newline = None
+        self.unavailable_file = None
         self.tooltip_changer(self.file)
         self.read_content = content
 
     def load(self, file: str | None = None) -> None:
         """
         Loads content from a file.
-        :param file: If given, the file that content should be loaded from.
+        :param file: If given, the file (of the last session) that content should be loaded from. If that is not
+                     possible, it is remembered as unavailable.
         """
+        restore = bool(file)
         if file:
-            # check if file is existing, if not do nothing
+            # check if file is existing, if not only remember it
             if not os.path.isfile(file):
+                self.set_unavailable(file, 'File not found')
                 return
         else:
             # no file specified, show file open dialog
@@ -206,11 +288,16 @@ class TextEdit(common.CodeEditor):
         if not self.confirm_discard():
             return
         try:
-            content = common.read_text(file)
+            content, newline = common.read_text_and_newline(file)
         except OSError as e:
+            if restore:
+                self.set_unavailable(file, 'Could not read file')
+                return
             QtWidgets.QMessageBox.warning(self, 'Load failed', 'Could not read {}: {}'.format(file, e))
             return
         self.file = file
+        self.newline = newline
+        self.unavailable_file = None
         self.tooltip_changer(self.file)
 
         # replace tabs if desired and set as content; the replaced text is the reference for is_modified()
@@ -218,6 +305,20 @@ class TextEdit(common.CodeEditor):
             content = content.replace('\t', ' ' * settings['options.edit.tabs.replacement_spaces'])
         self.read_content = content
         self.setPlainText(content)
+
+    def set_unavailable(self, file: str, reason: str) -> None:
+        """
+        Remembers a file that could not be loaded, so that it is tried again at the next start (see stored_file()).
+        """
+        self.unavailable_file = file
+        self.tooltip_changer('{}: {}'.format(reason, file))
+
+    def stored_file(self) -> str | None:
+        """
+        :return: The file to load at the next start. An unavailable one is kept until the tab gets another content by
+                 new, load or save.
+        """
+        return self.file or self.unavailable_file
 
     def save(self) -> bool:
         """
@@ -238,11 +339,12 @@ class TextEdit(common.CodeEditor):
         settings['path.current'] = os.path.dirname(file)
         content = self.toPlainText()
         try:
-            common.write_text(file, content)
+            common.write_text(file, content, self.newline)
         except OSError as e:
             QtWidgets.QMessageBox.warning(self, 'Save failed', 'Could not save {}: {}'.format(file, e))
             return False
         self.file = file
+        self.unavailable_file = None
         self.tooltip_changer(self.file)
         self.read_content = content
         return True
@@ -1114,6 +1216,12 @@ class MainWindow(QtWidgets.QWidget):
         """
         return self.grammars[self.grammar_tabs.currentIndex()].toPlainText()
 
+    def grammar_file(self) -> str | None:
+        """
+        Retrieves the file of the actual grammar tab, None if it has not been loaded from or saved to a file.
+        """
+        return self.grammars[self.grammar_tabs.currentIndex()].file
+
     def transformer(self) -> str:
         """
         Retrieves the content of the actual transformer tab.
@@ -1172,6 +1280,15 @@ class MainWindow(QtWidgets.QWidget):
         Shows temporarily a message in the status bar.
         """
         self.statusbar.showMessage(text, 2000)
+
+    def show_unavailable_files(self) -> None:
+        """
+        Shows in the status bar which files of the last session could not be loaded (if any), long enough to be noticed
+        after the start. The tooltips of the tabs contain the full paths.
+        """
+        files = [x.unavailable_file for x in self.grammars + self.transformers + self.contents if x.unavailable_file]
+        if files:
+            self.statusbar.showMessage('Could not load: ' + ', '.join(os.path.basename(x) for x in files), 10000)
 
     def new_action(self) -> None:
         """
@@ -1252,9 +1369,9 @@ class MainWindow(QtWidgets.QWidget):
         settings['window.splitter.columns.size'] = self.column_splitter.sizes()
         settings['window.splitter.left.size'] = self.left_splitter.sizes()
 
-        settings['grammar.files'] = [x.file for x in self.grammars]
-        settings['transformer.files'] = [x.file for x in self.transformers]
-        settings['content.files'] = [x.file for x in self.contents]
+        settings['grammar.files'] = [x.stored_file() for x in self.grammars]
+        settings['transformer.files'] = [x.stored_file() for x in self.transformers]
+        settings['content.files'] = [x.stored_file() for x in self.contents]
 
         settings['grammar.active_tab'] = self.grammar_tabs.currentIndex()
         settings['transformer.active_tab'] = self.transformer_tabs.currentIndex()
@@ -1274,6 +1391,7 @@ class MainWindow(QtWidgets.QWidget):
 class _UpdateWindow(Protocol):
     def prepare_run(self, automatic: bool) -> None: ...
     def grammar(self) -> str: ...
+    def grammar_file(self) -> str | None: ...
     def content(self) -> str: ...
     def applied_transformer(self) -> str: ...
     def set_outdated(self, reason: str) -> None: ...
@@ -1323,6 +1441,7 @@ def update(main_window: _UpdateWindow, automatic: bool = False) -> None:
             'lexer': lark_lexers[settings['options.lark.lexer']],
             'maybe_placeholders': settings['options.lark.maybe_placeholders'],
             'propagate_positions': settings['options.lark.propagate_positions'],
+            'source_path': main_window.grammar_file(),  # relative imports are resolved from there
             'debug': False
         }
         if options['parser'] == 'earley':
@@ -1357,7 +1476,7 @@ def update(main_window: _UpdateWindow, automatic: bool = False) -> None:
         transformed_object = namespace['MyTransformer']().transform(parsed_tree)
         structured = settings['options.lark.transformed_format'] == 1
         main_window.set_transformed(format_transformed(transformed_object, structured))
-    except Exception as e:
+    except (Exception, SystemExit) as e:  # sys.exit() in the transformer must not close the application
         main_window.set_transformed_error('{}: {}'.format(type(e).__name__, e))
         # main_window.set_transformed_error(traceback.format_exc())
         main_window.show_message('Exception during transform')
@@ -1509,6 +1628,7 @@ if __name__ == '__main__':
     else:
         # nothing to parse yet, only apply the loaded transformer for later automatic runs
         window.prepare_run(automatic=False)
+    window.show_unavailable_files()  # after the first run, which may show a message too
 
     # start Qt app execution
     sys.exit(app.exec())

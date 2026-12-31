@@ -25,8 +25,6 @@ readable as plain Markdown).
 - Python **3.11+**, Lark 1.x (`lark` on PyPI, not the old `lark-parser`), PySide6 >= 6.8; see `pyproject.toml`.
 - Install: `pip install -e .` in the project folder. Run: `python -m lark_tester.app` from the project folder.
   `README.md` and `settings.json` are in the project root; icons are loaded from `source/lark_tester/resources/`.
-- In VS Code, use the **Lark Tester** launch configuration.
-  Workspace settings also load `source/` from `.env` for direct Python-file execution.
 - Tests: install with `pip install -e ".[test]"` and run `pytest` from the project root.
 - Type check: `mypy --python-version 3.11 --ignore-missing-imports source/lark_tester/common.py source/lark_tester/app.py`
   (should pass cleanly).

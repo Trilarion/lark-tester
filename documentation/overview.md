@@ -12,8 +12,8 @@ A single run (the `update()` function in [app.py](../source/lark_tester/app.py))
 
 1. **Parse.** The active grammar tab is compiled with `Lark(...)` using the options from the
    settings (parser, lexer, ambiguity, starting rule, `maybe_placeholders`,
-   `propagate_positions`). The active test content tab is parsed and the tree is shown with
-   `Tree.pretty()` by default. The optional collapsible view displays the same result in a
+   `propagate_positions`). Relative imports are resolved from the folder of the grammar file. The
+   active test content tab is parsed and the tree is shown with `Tree.pretty()` by default. The optional collapsible view displays the same result in a
    `QTreeView` with rule names, token types and values, and `None` placeholders. Parse errors
    appear in red in the text view and skip the transform stage.
 2. **Transform.** The active transformer text is executed with `exec` in a fresh namespace that is
@@ -72,7 +72,8 @@ the project root on close. This file is user-specific and git-ignored. Every key
 `default_settings`. At start-up unknown keys are dropped, missing ones fall back to the default
 and invalid values are repaired by `sanitize_settings()`. Besides the options, the file stores
 window and splitter sizes, the last used directory and the files loaded in each tab, which are
-reopened at the next start.
+reopened at the next start. The path of a file that is not available then is kept until its tab gets
+another content.
 
 ## Development
 
@@ -81,7 +82,5 @@ reopened at the next start.
   [pyproject.toml](../pyproject.toml).
 - Install with `pip install -e ".[test]"`, run the tests with `pytest` and start the application
   with `python -m lark_tester.app`.
-- In VS Code, use the **Lark Tester** launch configuration or **Run Python File**; the workspace
-  settings load `source/` from `.env` into Python's module search path.
 - The code is fully type-hinted and checked with mypy; see the [style guide](style.md) and
   [AGENTS.md](../AGENTS.md) for conventions.
